@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+# Runtime state: conversations, pending approvals, usage counters, digests (may contain PII).
+data/

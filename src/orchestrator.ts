@@ -1,0 +1,443 @@
+import { randomUUID } from 'node:crypto';
+import {
+  InputGuardrailTripwireTriggered,
+  MaxTurnsExceededError,
+  OutputGuardrailTripwireTriggered,
+  Runner,
+  RunState,
+  ToolInputGuardrailTripwireTriggered,
+  type AgentInputItem,
+  type Model,
+  type RunToolApprovalItem,
+} from '@openai/agents';
+import { approvalFor } from './approvals/policy.js';
+import type { ApprovalStore, PendingApproval } from './approvals/store.js';
+import {
+  newConversationContext,
+  newJobContext,
+  toolOutputText,
+  type Channel,
+  type OrchestratorContext,
+} from './agents/context.js';
+import { buildCustomerGraph, buildSupervisoryAgent, type OtAgent } from './agents/graph.js';
+import { BudgetedModel, findBudgetError, withRunBudget, type UsageStore } from './budget/budget.js';
+import type { Config } from './config/env.js';
+import { isLlmRole, LLM_ROLES, type LlmRole } from './config/roles.js';
+import { RUN_INPUT_GUARDRAILS, RUN_OUTPUT_GUARDRAILS } from './guardrails/index.js';
+import type { RoleConnection } from './mcp/connection.js';
+import type { Logger } from './observability/logger.js';
+import { minimizeForModel, redactText } from './observability/redact.js';
+import { trimHistory, type ConversationStore } from './stores/conversations.js';
+
+/** Customer-facing texts produced by CODE (not by a model) when a run cannot finish normally. */
+export const REPLIES = {
+  pendingApproval:
+    'Gracias. Una persona del equipo está revisando tu solicitud y te responderemos por este mismo medio.',
+  awaitingApproval: 'Seguimos revisando tu solicitud con el equipo; te escribiremos por este mismo medio.',
+  guardrail:
+    'Prefiero confirmarlo con una persona del equipo antes de responderte. Ya dejé tu consulta registrada para revisión.',
+  secretInInput:
+    'Por seguridad, no compartas contraseñas, claves ni tokens por este medio. Si enviaste alguno, cámbialo. ¿En qué más te ayudo?',
+  handoffToHuman: 'Una persona del equipo continuará la conversación contigo por este mismo medio.',
+} as const;
+
+export type TurnStatus =
+  'completed' | 'pending_approval' | 'awaiting_approval' | 'blocked' | 'budget_cut' | 'disabled' | 'error';
+
+export interface TurnResult {
+  status: TurnStatus;
+  reply: string;
+  agent: string | null;
+  approvalId?: string;
+  /** Guardrail or budget detail for operators (no customer data). */
+  detail?: string;
+}
+
+export interface OrchestratorDeps {
+  config: Pick<Config, 'agentsEnabled' | 'maxTurns' | 'tracingEnabled'>;
+  connections: Partial<Record<LlmRole, RoleConnection>>;
+  models: Record<LlmRole, Model>;
+  conversations: ConversationStore;
+  approvals: ApprovalStore;
+  logger: Logger;
+  now?: () => Date;
+}
+
+/** Builds one budgeted model per role around a model resolver (OpenAI provider or a test double). */
+export function buildBudgetedModels(
+  config: Pick<Config, 'models' | 'budgets'>,
+  usage: UsageStore,
+  resolve: (role: LlmRole, modelName: string) => Promise<Model> | Model,
+  logger: Logger,
+  now?: () => Date,
+): Record<LlmRole, Model> {
+  const out = {} as Record<LlmRole, Model>;
+  for (const role of LLM_ROLES) {
+    const modelName = config.models[role];
+    out[role] = new BudgetedModel({
+      role,
+      modelName,
+      budget: config.budgets[role],
+      usage,
+      resolve: () => resolve(role, modelName),
+      onSpend: (e) => logger.debug('model spend', e),
+      ...(now ? { now } : {}),
+    });
+  }
+  return out;
+}
+
+/** The parts of an SDK RunResult the orchestrator uses. */
+interface RunOutcome {
+  interruptions: RunToolApprovalItem[];
+  state: { toString(): string };
+  lastAgent?: { name: string } | undefined;
+  finalOutput?: unknown;
+  history: AgentInputItem[];
+}
+
+const ESCALATION_ORDER: readonly LlmRole[] = ['attention', 'sales', 'support', 'ceo', 'finance_supervisor'];
+
+export class Orchestrator {
+  private readonly now: () => Date;
+  constructor(private readonly d: OrchestratorDeps) {
+    this.now = d.now ?? (() => new Date());
+  }
+
+  /** Runner per run (public for tests: tracing must never include sensitive data). */
+  runnerFor(ctx: OrchestratorContext): Runner {
+    return new Runner({
+      inputGuardrails: RUN_INPUT_GUARDRAILS,
+      outputGuardrails: RUN_OUTPUT_GUARDRAILS,
+      tracingDisabled: !this.d.config.tracingEnabled,
+      // Never export prompts, tool arguments or outputs to traces.
+      traceIncludeSensitiveData: false,
+      workflowName: `oliveratech-agents:${ctx.kind}`,
+      groupId: ctx.conversationId,
+      traceMetadata: { kind: ctx.kind, ...(ctx.job ? { job: ctx.job } : {}) },
+    });
+  }
+
+  private graphDeps() {
+    return { connections: this.d.connections, models: this.d.models, now: this.now };
+  }
+
+  private customerGraph() {
+    return buildCustomerGraph(this.graphDeps());
+  }
+
+  private startAgentFor(kind: PendingApproval['kind'], name: string): OtAgent {
+    if (kind === 'conversation') {
+      const g = this.customerGraph();
+      const a = g.agents[name as keyof typeof g.agents];
+      if (!a) throw new Error(`Unknown customer agent ${name}`);
+      return a;
+    }
+    if (!isLlmRole(name)) throw new Error(`Unknown supervisory agent ${name}`);
+    return buildSupervisoryAgent(name, this.graphDeps());
+  }
+
+  /**
+   * Deterministic escalation by CODE (budget cut, guardrail block, kill switch, pending approval):
+   * calls escalate_to_human with a fixed reason code, never with customer text.
+   */
+  async escalate(reason: string, prefer: string | null, ctx: OrchestratorContext | null): Promise<boolean> {
+    const order = [...(prefer && isLlmRole(prefer) ? [prefer] : []), ...ESCALATION_ORDER];
+    const conn = order
+      .map((r) => this.d.connections[r])
+      .find((c): c is RoleConnection => !!c && c.toolNames.includes('escalate_to_human'));
+    if (!conn) {
+      this.d.logger.error('escalation impossible: no connection with escalate_to_human', { reason });
+      return false;
+    }
+    try {
+      const out = await conn.call('escalate_to_human', {
+        reason: reason.slice(0, 480),
+        ...(ctx?.leadId ? { lead_id: ctx.leadId } : {}),
+      });
+      // The platform reports failures as `{ ok: false, error }` inside the tool result.
+      if (/"ok"\s*:\s*false/.test(toolOutputText(out))) throw new Error('platform rejected the escalation');
+      this.d.logger.warn('escalated to human', {
+        reason,
+        via: conn.role,
+        conversationId: ctx?.conversationId,
+      });
+      return true;
+    } catch (e) {
+      this.d.logger.error('escalation failed', { reason, err: e });
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------------ customer path
+
+  async runTurn(input: {
+    conversationId: string;
+    channel: Channel;
+    leadId?: string | null;
+    threadId?: string | null;
+    text: string;
+  }): Promise<TurnResult> {
+    const ctx = newConversationContext(input);
+    const log = this.d.logger;
+    log.info('turn received', { conversationId: ctx.conversationId, channel: ctx.channel, text: input.text });
+
+    if (!this.d.config.agentsEnabled) {
+      await this.escalate('kill_switch_active: conversation needs a human', null, ctx);
+      return { status: 'disabled', reply: REPLIES.handoffToHuman, agent: null };
+    }
+    const pending = (await this.d.approvals.list('pending')).find(
+      (p) => p.conversationId === ctx.conversationId,
+    );
+    if (pending) {
+      return {
+        status: 'awaiting_approval',
+        reply: REPLIES.awaitingApproval,
+        agent: null,
+        approvalId: pending.id,
+      };
+    }
+
+    const graph = this.customerGraph();
+    const record = await this.d.conversations.get(ctx.conversationId);
+    const startName = record?.lastAgent && record.lastAgent in graph.agents ? record.lastAgent : 'attention';
+    const start = graph.agents[startName as keyof typeof graph.agents];
+    const userItem: AgentInputItem = { role: 'user', content: minimizeForModel(input.text) };
+    const history = [...(record?.history ?? []), userItem];
+
+    const outcome = await this.execute(start, history, ctx, 'conversation');
+    if (outcome.save) {
+      await this.d.conversations.save({
+        id: ctx.conversationId,
+        history: trimHistory(outcome.save.history),
+        lastAgent: outcome.save.lastAgent,
+        updatedAt: this.now().toISOString(),
+      });
+    } else if (outcome.result.status !== 'pending_approval' && outcome.result.status !== 'blocked') {
+      // Run aborted (budget, error): keep the customer message and the code-written reply.
+      await this.d.conversations.save({
+        id: ctx.conversationId,
+        history: trimHistory([
+          ...history,
+          {
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: outcome.result.reply }],
+          },
+        ]),
+        lastAgent: record?.lastAgent ?? null,
+        updatedAt: this.now().toISOString(),
+      });
+    }
+    return outcome.result;
+  }
+
+  /** Runs (or resumes) and maps every outcome — including errors — to a TurnResult. */
+  private async execute(
+    start: OtAgent,
+    input: AgentInputItem[] | RunState<OrchestratorContext, OtAgent>,
+    ctx: OrchestratorContext,
+    kind: PendingApproval['kind'],
+  ): Promise<{ result: TurnResult; save: { history: AgentInputItem[]; lastAgent: string | null } | null }> {
+    const log = this.d.logger;
+    const runId = randomUUID();
+    const effectiveCtx = input instanceof RunState ? (input._context.context as OrchestratorContext) : ctx;
+    try {
+      const result = await withRunBudget(runId, () =>
+        this.runnerFor(effectiveCtx).run(start, input, {
+          context: input instanceof RunState ? undefined : ctx,
+          maxTurns: this.d.config.maxTurns,
+        }),
+      );
+      return await this.handleResult(result, start, effectiveCtx, kind);
+    } catch (e) {
+      const lastAgent =
+        (e as { state?: RunState<OrchestratorContext, OtAgent> }).state?.currentAgent?.name ?? start.name;
+      const budget = findBudgetError(e);
+      if (budget) {
+        log.warn('budget cut', { role: budget.role, scope: budget.scope, limit: budget.limit, runId });
+        await this.escalate(
+          `budget_cut:${budget.role}:${budget.scope}_${budget.limit}`,
+          budget.role,
+          effectiveCtx,
+        );
+        return {
+          result: {
+            status: 'budget_cut',
+            reply: REPLIES.handoffToHuman,
+            agent: budget.role,
+            detail: budget.message,
+          },
+          save: null,
+        };
+      }
+      if (e instanceof InputGuardrailTripwireTriggered) {
+        log.warn('input guardrail tripped', { guardrail: e.result.guardrail.name, runId });
+        return {
+          result: {
+            status: 'blocked',
+            reply: REPLIES.secretInInput,
+            agent: null,
+            detail: e.result.guardrail.name,
+          },
+          save: null,
+        };
+      }
+      if (e instanceof OutputGuardrailTripwireTriggered) {
+        const name = e.result.guardrail.name;
+        log.warn('output guardrail tripped', { guardrail: name, info: e.result.output.outputInfo, runId });
+        await this.escalate(`guardrail_blocked_reply:${name}`, lastAgent, effectiveCtx);
+        return {
+          result: { status: 'blocked', reply: REPLIES.guardrail, agent: lastAgent, detail: name },
+          save: null,
+        };
+      }
+      if (e instanceof ToolInputGuardrailTripwireTriggered) {
+        log.error('tool call outside the role allow-list stopped', { runId, agent: lastAgent });
+        await this.escalate('tool_guardrail_stopped_run', lastAgent, effectiveCtx);
+        return {
+          result: { status: 'blocked', reply: REPLIES.guardrail, agent: lastAgent, detail: 'tool_guardrail' },
+          save: null,
+        };
+      }
+      if (e instanceof MaxTurnsExceededError) {
+        log.warn('max turns exceeded', { runId });
+        await this.escalate('max_turns_exceeded', lastAgent, effectiveCtx);
+        return {
+          result: { status: 'error', reply: REPLIES.handoffToHuman, agent: lastAgent, detail: 'max_turns' },
+          save: null,
+        };
+      }
+      log.error('run failed', { runId, err: e });
+      await this.escalate('run_failed', lastAgent, effectiveCtx);
+      return {
+        result: { status: 'error', reply: REPLIES.handoffToHuman, agent: lastAgent, detail: 'error' },
+        save: null,
+      };
+    }
+  }
+
+  private async handleResult(
+    result: RunOutcome,
+    start: OtAgent,
+    ctx: OrchestratorContext,
+    kind: PendingApproval['kind'],
+  ): Promise<{ result: TurnResult; save: { history: AgentInputItem[]; lastAgent: string | null } | null }> {
+    const lastAgent = result.lastAgent?.name ?? start.name;
+    if (result.interruptions.length > 0) {
+      const id = `apr_${this.now().toISOString().slice(0, 10).replace(/-/g, '')}_${randomUUID().slice(0, 8)}`;
+      const pending: PendingApproval = {
+        id,
+        createdAt: this.now().toISOString(),
+        conversationId: ctx.conversationId,
+        kind,
+        startAgent: start.name,
+        calls: result.interruptions.map((i) => this.describeCall(i)),
+        state: result.state.toString(),
+        status: 'pending',
+        decidedBy: null,
+        decidedAt: null,
+        decisionNote: null,
+      };
+      await this.d.approvals.save(pending);
+      this.d.logger.info('run paused for human approval', {
+        approvalId: id,
+        tools: pending.calls.map((c) => c.tool),
+        reasons: pending.calls.flatMap((c) => c.reasons),
+      });
+      await this.escalate(`approval_pending:${id}`, lastAgent, ctx);
+      return {
+        result: {
+          status: 'pending_approval',
+          reply: REPLIES.pendingApproval,
+          agent: lastAgent,
+          approvalId: id,
+        },
+        save: null,
+      };
+    }
+    const reply = String(result.finalOutput ?? '');
+    this.d.logger.info('turn completed', { conversationId: ctx.conversationId, agent: lastAgent, reply });
+    return {
+      result: { status: 'completed', reply, agent: lastAgent },
+      save: { history: result.history, lastAgent },
+    };
+  }
+
+  private describeCall(i: RunToolApprovalItem) {
+    const raw = i.rawItem as { callId?: string; id?: string };
+    let args: Record<string, unknown> = {};
+    try {
+      args = JSON.parse(i.arguments ?? '{}') as Record<string, unknown>;
+    } catch {
+      /* keep empty */
+    }
+    const role = isLlmRole(i.agent.name) ? i.agent.name : 'attention';
+    return {
+      callId: raw.callId ?? raw.id ?? 'unknown',
+      tool: i.name ?? 'unknown',
+      agent: i.agent.name,
+      argsPreview: redactText(JSON.stringify(args)).slice(0, 600),
+      reasons: approvalFor(role, i.name ?? '', args).reasons,
+    };
+  }
+
+  // ------------------------------------------------------------------ approvals
+
+  async resolveApproval(
+    id: string,
+    decision: { approve: boolean; by: string; note?: string; callIds?: string[] },
+  ): Promise<TurnResult> {
+    const rec = await this.d.approvals.get(id);
+    if (!rec) throw new Error(`Approval ${id} not found`);
+    if (rec.status !== 'pending') throw new Error(`Approval ${id} is already ${rec.status}`);
+
+    const start = this.startAgentFor(rec.kind, rec.startAgent);
+    const state = (await RunState.fromString(start, rec.state)) as RunState<OrchestratorContext, OtAgent>;
+    for (const item of state.getInterruptions()) {
+      const callId = (item.rawItem as { callId?: string }).callId;
+      const selected = !decision.callIds || (callId !== undefined && decision.callIds.includes(callId));
+      if (decision.approve && selected) state.approve(item);
+      else
+        state.reject(item, {
+          message:
+            'Una persona del equipo rechazó esta acción. No la repitas; informa al cliente con naturalidad o escala si hace falta.',
+        });
+    }
+    rec.status = decision.approve ? 'approved' : 'rejected';
+    rec.decidedBy = decision.by;
+    rec.decidedAt = this.now().toISOString();
+    rec.decisionNote = decision.note ? redactText(decision.note).slice(0, 300) : null;
+    rec.state = '';
+    await this.d.approvals.save(rec);
+    this.d.logger.info('approval decided', { approvalId: id, approved: decision.approve, by: decision.by });
+
+    const ctx = state._context.context;
+    const outcome = await this.execute(start, state, ctx, rec.kind);
+    if (outcome.save && rec.kind === 'conversation') {
+      await this.d.conversations.save({
+        id: rec.conversationId,
+        history: trimHistory(outcome.save.history),
+        lastAgent: outcome.save.lastAgent,
+        updatedAt: this.now().toISOString(),
+      });
+    }
+    return outcome.result;
+  }
+
+  // ------------------------------------------------------------------ supervisory jobs
+
+  async runJob(job: string, role: LlmRole, prompt: string): Promise<TurnResult> {
+    const ctx = newJobContext(job, role, randomUUID().slice(0, 8));
+    if (!this.d.config.agentsEnabled) return { status: 'disabled', reply: '', agent: role };
+    const agent = buildSupervisoryAgent(role, this.graphDeps());
+    this.d.logger.info('job started', { job, role });
+    const outcome = await this.execute(agent, [{ role: 'user', content: prompt }], ctx, 'job');
+    this.d.logger.info('job finished', { job, role, status: outcome.result.status });
+    return outcome.result;
+  }
+
+  async close(): Promise<void> {
+    await Promise.allSettled(Object.values(this.d.connections).map((c) => c?.close()));
+  }
+}

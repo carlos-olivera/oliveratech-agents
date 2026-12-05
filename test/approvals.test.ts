@@ -1,0 +1,186 @@
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { approvalFor, sendMessageApproval } from '../src/approvals/policy.js';
+import { FileApprovalStore } from '../src/approvals/store.js';
+import { REPLIES } from '../src/orchestrator.js';
+import { createHarness, type Harness } from './support/harness.js';
+import { call, say, step } from './support/scripted-model.js';
+
+describe('approval policy', () => {
+  it('auto inside an inbound thread and for transactional templates', () => {
+    expect(
+      sendMessageApproval('attention', {
+        kind: 'reply',
+        thread_id: 'thr_1-a',
+        body: 'Hola, ¿en qué te ayudo?',
+      }).required,
+    ).toBe(false);
+    expect(
+      sendMessageApproval('sales', {
+        kind: 'transactional',
+        template_id: 'quote_summary',
+        order_id: 'ord_1-a',
+      }).required,
+    ).toBe(false);
+  });
+
+  it('human approval for outbound without opt-in, marketing, exceptions and money complaints', () => {
+    expect(sendMessageApproval('sales', { kind: 'first_contact', body: 'Hola' }).reasons).toContain(
+      'outbound_without_opt_in',
+    );
+    expect(sendMessageApproval('marketing', { kind: 'marketing', body: 'Novedades' }).reasons).toEqual(
+      expect.arrayContaining(['marketing_role_always_draft', 'marketing_message']),
+    );
+    expect(
+      sendMessageApproval('support', {
+        kind: 'reply',
+        thread_id: 'thr_1-a',
+        body: 'Vamos a revisar tu reembolso',
+      }).reasons,
+    ).toContain('complaint_involving_money_or_legal');
+    expect(
+      sendMessageApproval('sales', {
+        kind: 'reply',
+        thread_id: 'thr_1-a',
+        body: 'Ok',
+        declares_new_condition: true,
+      }).required,
+    ).toBe(true);
+    expect(sendMessageApproval('sales', { kind: 'reply', body: 'Hola' }).reasons).toContain(
+      'reply_outside_inbound_thread',
+    );
+  });
+
+  it('escalations that commit something need approval; plain escalations do not', () => {
+    expect(
+      approvalFor('support', 'escalate_to_human', { reason: 'Cliente pide hablar con una persona' }).required,
+    ).toBe(false);
+    expect(
+      approvalFor('support', 'escalate_to_human', { reason: 'Prometí un descuento al cliente' }).required,
+    ).toBe(true);
+    expect(approvalFor('sales', 'get_prices', {}).required).toBe(false);
+  });
+});
+
+describe('approval interruption → persisted → approve/reject → resume', () => {
+  let h: Harness | undefined;
+  let h2: Harness | undefined;
+  let dir: string | undefined;
+  afterEach(async () => {
+    await h?.orchestrator.close();
+    await h2?.orchestrator.close();
+    if (dir) await rm(dir, { recursive: true, force: true });
+    h = h2 = dir = undefined;
+  });
+
+  const outbound = {
+    lead_id: 'lead_demo-1',
+    kind: 'first_contact',
+    body: 'Hola, te escribimos de Olivera Tech.',
+  };
+
+  it('pauses before the tool reaches the platform, persists to a file, and a new process approves and resumes', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'ot-approvals-'));
+    const store = new FileApprovalStore(dir);
+    h = await createHarness({
+      approvals: store,
+      scripts: { attention: [step(call('send_message', outbound))] },
+    });
+    const r = await h.orchestrator.runTurn({
+      conversationId: 'a-1',
+      channel: 'web_chat',
+      leadId: 'lead_demo-1',
+      text: 'Escríbele a mi socio',
+    });
+    expect(r).toMatchObject({ status: 'pending_approval', reply: REPLIES.pendingApproval });
+    expect(h.sim.outbox).toHaveLength(0);
+    expect(h.sim.boardTasks.map((t) => t.reason)).toContain(`approval_pending:${r.approvalId}`);
+
+    const saved = await store.get(r.approvalId!);
+    expect(saved).toMatchObject({ status: 'pending', startAgent: 'attention' });
+    expect(saved!.calls[0]).toMatchObject({ tool: 'send_message', reasons: ['outbound_without_opt_in'] });
+    expect((await stat(join(dir, `${r.approvalId}.json`))).mode & 0o777).toBe(0o600);
+
+    // While pending, new messages in that conversation get a holding reply (no model call).
+    const hold = await h.orchestrator.runTurn({
+      conversationId: 'a-1',
+      channel: 'web_chat',
+      leadId: 'lead_demo-1',
+      text: '¿Y?',
+    });
+    expect(hold.status).toBe('awaiting_approval');
+
+    // "Later, in another process": a fresh orchestrator rebuilds the graph and resumes from RunState.
+    h2 = await createHarness({
+      approvals: store,
+      scripts: { attention: [step(say('Listo, el mensaje quedó registrado.'))] },
+    });
+    const done = await h2.orchestrator.resolveApproval(r.approvalId!, { approve: true, by: 'carlos' });
+    expect(done).toMatchObject({ status: 'completed', agent: 'attention' });
+    expect(h2.sim.outbox).toHaveLength(1);
+    expect(h2.sim.calls.find((c) => c.tool === 'send_message')?.args).toMatchObject({
+      kind: 'first_contact',
+    });
+    expect(await store.get(r.approvalId!)).toMatchObject({
+      status: 'approved',
+      decidedBy: 'carlos',
+      state: '',
+    });
+    expect((await h2.conversations.get('a-1'))?.lastAgent).toBe('attention');
+    await expect(
+      h2.orchestrator.resolveApproval(r.approvalId!, { approve: true, by: 'carlos' }),
+    ).rejects.toThrow(/already/);
+  });
+
+  it('a rejection reaches the model as the tool result and nothing is sent', async () => {
+    h = await createHarness({
+      scripts: {
+        attention: [step(call('send_message', outbound)), step(say('Entendido, no enviaré ese mensaje.'))],
+      },
+    });
+    const r = await h.orchestrator.runTurn({
+      conversationId: 'a-2',
+      channel: 'web_chat',
+      leadId: 'lead_demo-1',
+      text: 'Escríbele',
+    });
+    const done = await h.orchestrator.resolveApproval(r.approvalId!, {
+      approve: false,
+      by: 'carlos',
+      note: 'no',
+    });
+    expect(done.status).toBe('completed');
+    expect(h.sim.outbox).toHaveLength(0);
+    const lastInput = JSON.stringify(h.models.attention.requests.at(-1)!.input);
+    expect(lastInput).toContain('rechazó esta acción');
+  });
+
+  it('a reply inside the inbound thread is sent without approval', async () => {
+    h = await createHarness({
+      scripts: {
+        attention: [
+          step(
+            call('send_message', {
+              lead_id: 'lead_demo-1',
+              thread_id: 'thr_demo-1',
+              kind: 'reply',
+              body: 'Hola, ¿en qué te ayudo?',
+            }),
+          ),
+          step(say('Te escribí por el chat.')),
+        ],
+      },
+    });
+    const r = await h.orchestrator.runTurn({
+      conversationId: 'a-3',
+      channel: 'web_chat',
+      leadId: 'lead_demo-1',
+      threadId: 'thr_demo-1',
+      text: 'Hola',
+    });
+    expect(r.status).toBe('completed');
+    expect(h.sim.outbox).toEqual([expect.objectContaining({ band: 'auto' })]);
+  });
+});
