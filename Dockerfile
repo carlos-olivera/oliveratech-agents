@@ -25,6 +25,9 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --prod --frozen-lockfile --ignore-scripts && pnpm store prune
 COPY --from=build /app/dist ./dist
 RUN mkdir -p /data && chown node:node /data
-USER node
+# Starts as root only to fix the ownership of the mounted volume, then drops to the `node` user.
+COPY docker/entrypoint.sh /usr/local/bin/ot-entrypoint
+RUN chmod 0755 /usr/local/bin/ot-entrypoint
 EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/ot-entrypoint"]
 CMD ["node", "dist/cli/worker.js"]

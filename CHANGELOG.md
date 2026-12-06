@@ -3,6 +3,10 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/);
 versioning: [SemVer](https://semver.org/).
 
+## 0.2.1
+
+- Fix: the container could not write to a root-owned volume (`OT_DATA_DIR is not writable…` crash loop on Railway). New `docker/entrypoint.sh` fixes the ownership of `OT_DATA_DIR` and drops privileges to `node` before running the worker.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
