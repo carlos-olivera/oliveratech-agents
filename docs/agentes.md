@@ -99,7 +99,7 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
   inconsistencias.
 - **Herramientas:** `get_order`, `get_order_status`, `get_quote`, `get_ledger_summary`,
   `get_settlement_info`, `list_board_tasks`, `escalate_to_human`, `get_funnel_stats`,
-  `list_abandoned_quotes`, `get_channel_usage`.
+  `list_abandoned_quotes`, `get_channel_usage`, `get_acquisition_funnel`.
 - **Nunca:** registra, corrige o aprueba movimientos, pagos, reembolsos o precios (solo lectura).
 
 ### marketing — hallazgos y propuestas (supervisión)
@@ -108,7 +108,10 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
   propuestas de copy. Cualquier mensaje que proponga queda **siempre** para aprobación humana.
 - **Herramientas:** `get_lead`, `search_knowledge`, `get_policy`, `get_prices`, `upsert_lead`,
   `record_consent`, `log_interaction`, `send_message`, `get_funnel_stats`,
-  `list_unanswered_questions`, `get_conversation_stats`.
+  `list_unanswered_questions`, `get_conversation_stats`, `get_acquisition_funnel`.
+- **Ciclo de captación:** tarea `marketing-cycle` (código, diaria): nicho → estrategia → material → pauta →
+  ejecutar → evaluar → reiniciar, siempre con **borradores** para Carlos. `get_acquisition_funnel` (solo lectura,
+  opcional) da la atribución por UTM. Ver [captacion.md](captacion.md).
 - **Nunca:** pauta pagada (no hay herramientas de anuncios y el tope es 0), publicar copy sin aprobación,
   escribir a quien no dio consentimiento de marketing.
 

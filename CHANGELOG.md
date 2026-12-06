@@ -3,6 +3,36 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/);
 versioning: [SemVer](https://semver.org/).
 
+## [0.4.0] - 2026-12-06
+
+Stacked on 0.3.0 (WhatsApp handoff). Works against the current platform; `get_acquisition_funnel`
+(UTM attribution) is optional and the evaluation says so when it is missing.
+
+### Added
+
+- Acquisition cycle 1 (`src/marketing/`, docs in `docs/captacion.md`): a 28-day state machine
+  (niche → strategy → material → ads → execute/review → evaluate → restart) persisted in
+  `<OT_DATA_DIR>/marketing/`, run by three code-only jobs (no model, role budgets unchanged):
+  `marketing-cycle` (daily 08:00 La Paz), `marketing-ad-guardian` (hourly) and
+  `marketing-weekly-evaluation` (Monday 09:00 La Paz, joins the CEO digest).
+- Draft generation (never posted, sent or paid by code): Google Ads search campaign structure and RSA copy,
+  LinkedIn posts, outreach and interview invitations, interview script and a UTM table. Lint gate (Google
+  brand rules, no ElevenLabs grant / Kaia Pay / Pay-Bo, prices only from `get_prices`, hola@ + web chat as
+  the only contact, UTM on every link), human-only approval through `pnpm marketing`.
+- UTM link builder and convention (`pnpm marketing utm`, `src/marketing/utm.ts`), UTM-only attribution.
+- Ad guardrails in code: permanent USD 50/month cap, tranche gating (30 → 50), daily budget at 60 % of the
+  daily cap with a 1.25× hard stop, 10 % FX/card buffer, auto-pause rules (CPC, cost per chat, CPL, CAC, no
+  chats, policy disapproval, broken tracking, ledger drift, payment failure), 50/80/100 % alarms, weekly
+  reallocation ≤ 20 %. `GuardedAds` exposes only snapshot/pause/resume/setDailyBudget. No Google Ads adapter
+  is included: zero ads-API calls today.
+- Optional read-only platform tool contract `get_acquisition_funnel` for `marketing` and `ceo` (sim included).
+- Jobs: `every: 'hourly'` and a fixed `at` slot (La Paz time) in job definitions.
+- Env: `OT_AD_TRANCHE`, `OT_AD_CAC_MAX_USD`, `OT_LINKEDIN_POSTS_PER_WEEK`, `OT_GOOGLE_ADS_*` (presence only).
+
+### Changed
+
+- Allow-lists: `get_acquisition_funnel` for `marketing` (12) and `ceo` (15).
+
 ## [0.3.0] - 2026-12-06
 
 Requires oliveratech-platform with `create_handoff_link` and `get_channel_usage` for the new features;

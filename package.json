@@ -1,6 +1,6 @@
 {
   "name": "oliveratech-agents",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Agentic core of Olivera Tech: OpenAI Agents SDK orchestrator that operates the business through the oliveratech-platform MCP server.",
   "license": "MIT",
@@ -19,6 +19,7 @@
     "test": "vitest run",
     "chat": "tsx src/cli/chat.ts",
     "jobs": "tsx src/cli/jobs.ts",
+    "marketing": "tsx src/cli/marketing.ts",
     "worker": "tsx src/cli/worker.ts",
     "approvals": "tsx src/cli/approvals.ts",
     "sim:server": "tsx src/cli/sim-server.ts",

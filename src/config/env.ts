@@ -23,6 +23,14 @@ export interface Config {
   budgets: Record<LlmRole, Budget>;
   /** USD per month allowed for paid ads. 0 (default) blocks every ad-related tool call. */
   adSpendCapUsd: number;
+  /** 0 = nothing released; 1 = Carlos released tranche 1 (USD 30 while calibrating). Never above 1 here. */
+  adTranche: 0 | 1;
+  /** Maximum cost per paid licence during the test (USD). */
+  adCacMaxUsd: number;
+  /** All OT_GOOGLE_ADS_* variables are present. The values are never read into Config. */
+  googleAdsConfigured: boolean;
+  /** LinkedIn cadence defined by Carlos (posts per week); 0 = not defined yet. */
+  linkedinPostsPerWeek: number;
   tracingEnabled: boolean;
   /** Global kill switch: when false, no agent runs; conversations are handed to a human. */
   agentsEnabled: boolean;
@@ -191,6 +199,25 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
 
   const adSpendCapUsd = take('OT_AD_SPEND_CAP_USD', usd, 0) ?? 0;
+  const adTranche = (take('OT_AD_TRANCHE', z.enum(['0', '1']), '0') ?? '0') === '1' ? 1 : 0;
+  const adCacMaxUsd = take('OT_AD_CAC_MAX_USD', z.coerce.number().min(1).max(50), 21) ?? 21;
+  const linkedinPostsPerWeek = take('OT_LINKEDIN_POSTS_PER_WEEK', intIn(0, 14), 0) ?? 0;
+  // Google Ads credentials: all or none. Only their presence is recorded (values stay in the environment).
+  const adsVars = [
+    'OT_GOOGLE_ADS_CUSTOMER_ID',
+    'OT_GOOGLE_ADS_DEVELOPER_TOKEN',
+    'OT_GOOGLE_ADS_CLIENT_ID',
+    'OT_GOOGLE_ADS_CLIENT_SECRET',
+    'OT_GOOGLE_ADS_REFRESH_TOKEN',
+  ];
+  const adsSet = adsVars.filter((v) => !!env[v]);
+  if (adsSet.length > 0 && adsSet.length < adsVars.length)
+    issues.push(`OT_GOOGLE_ADS_*: set all of ${adsVars.join(', ')} or none`);
+  if (adTranche === 1 && adSpendCapUsd <= 0)
+    issues.push(
+      'OT_AD_TRANCHE=1 needs OT_AD_SPEND_CAP_USD > 0 (a released tranche without a cap is a mistake)',
+    );
+  const googleAdsConfigured = adsSet.length === adsVars.length;
   const tracingEnabled = take('OT_TRACING_ENABLED', bool(true)) ?? true;
   const agentsEnabled = take('OT_AGENTS_ENABLED', bool(true)) ?? true;
   const maxTurns = take('OT_MAX_TURNS', intIn(1, 50), 12) ?? 12;
@@ -218,6 +245,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     models,
     budgets,
     adSpendCapUsd,
+    adTranche,
+    adCacMaxUsd,
+    googleAdsConfigured,
+    linkedinPostsPerWeek,
     tracingEnabled,
     agentsEnabled,
     maxTurns,

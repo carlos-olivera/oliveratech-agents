@@ -1,4 +1,5 @@
 import type { CodeJobTools } from '../orchestrator.js';
+import type { MarketingRuntime } from '../marketing/runtime.js';
 import { PlatformToolError } from '../worker/platform.js';
 
 /**
@@ -25,6 +26,10 @@ export interface CodeJobContext extends CodeJobTools {
   now: Date;
   /** Small per-job state persisted by the runner between runs (no customer data). */
   state: Record<string, string>;
+  /** Data directory (OT_DATA_DIR) for jobs that keep their own files (the marketing cycle). */
+  dataDir?: string;
+  /** Marketing runtime: ad configuration and adapter. Absent = safe defaults (cap 0, no adapter). */
+  marketing?: MarketingRuntime;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);

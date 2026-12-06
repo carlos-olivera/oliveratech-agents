@@ -81,6 +81,11 @@ contexto variable al final) se pagan casi una sola vez.
 - **Sin pauta pagada en el primer hito**: no hay herramientas de anuncios y `OT_AD_SPEND_CAP_USD=0`
   bloquea por código cualquier intento.
 - **Tareas de supervisión diarias o semanales**, no continuas.
+- **Ciclo de captación (`marketing-cycle`, `marketing-ad-guardian`, `marketing-weekly-evaluation`)**: son tareas de
+  código, sin modelo: no consumen presupuesto de modelos y los topes por rol no cambian. La pauta (USD 50 al mes como
+  máximo, solo Google) es un gasto aparte y sigue en 0 hasta que Carlos la libere ([captacion.md](captacion.md)).
+  Con el presupuesto diario de la plataforma al 60 % del tope diario, el gasto medio esperado del tramo 1 queda cerca de
+  USD 18 al mes (el tope duro sigue siendo USD 30, y luego 50).
 
 ## Valores por defecto de presupuesto
 
