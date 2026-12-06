@@ -26,6 +26,46 @@ export interface SimOptions {
   tokens?: Readonly<Record<LlmRole, string>>;
   /** Clock for queue timestamps (default: a fixed fake clock that advances 1 s per event). */
   now?: () => Date;
+  /** Tools this server does not serve at all, to simulate an older platform (e.g. before v0.3). */
+  omitTools?: readonly string[];
+}
+
+/** Tool failure with a platform error code (`{ ok: false, error: { code } }`). */
+export class SimToolError extends Error {
+  constructor(
+    public readonly code: string,
+    message = code,
+  ) {
+    super(message);
+  }
+}
+
+/** A simulated web handoff link (create_handoff_link). */
+export interface SimHandoff {
+  handoff_id: string;
+  thread_id: string;
+  reason: string;
+  url: string;
+  created_at: string;
+  expires_at: string;
+  status: 'active' | 'revoked' | 'used';
+}
+
+/** Invented sample of get_channel_usage (fake figures, shape of the platform v0.3 contract). */
+export function sampleChannelUsage(month = '2026-12'): Record<string, unknown> {
+  return {
+    month,
+    voice: { minutes_used: 42, minutes_cap: 300, used_pct: 14 },
+    handoff: { links_sent: 10, links_opened: 6, deflection_rate: 0.6 },
+    whatsapp: { service_sent: 120, free_service_monthly: 1000, warn_at: 800, marketing_sent_unapproved: 0 },
+    elevenlabs_credits: { status: 'ok', remaining_pct: 72 },
+    alarms: [],
+    last_7_days: {
+      voice_minutes: 12,
+      conversations_by_channel: { whatsapp: 18, web_chat: 7, web_voice: 3 },
+      handoff: { links_sent: 4, links_opened: 3, deflection_rate: 0.75 },
+    },
+  };
 }
 
 /** One message of a simulated messaging thread (fake data). */
@@ -110,7 +150,15 @@ const SHAPES: Record<string, z.ZodRawShape> = {
   list_pending_conversations: { limit: z.number().int().optional() },
   read_conversation: { thread_id: z.string() },
   mark_conversation_handled: { work_item_id: z.string(), note: z.string().max(500).optional() },
+  create_handoff_link: {
+    thread_id: z.string(),
+    reason: z.enum(['quote', 'purchase', 'long_support', 'voice_note', 'other']),
+  },
+  get_channel_usage: { month: z.string().optional() },
 };
+
+const HANDOFF_TTL_MS = 24 * 3_600_000;
+const HANDOFF_MAX_PER_DAY = 5;
 
 const WINDOW_MS = 24 * 3_600_000;
 
@@ -145,6 +193,9 @@ export class SimulatedPlatform {
   /** Messaging work queue (simulated WhatsApp-like channel). */
   readonly threads = new Map<string, SimThread>();
   readonly handled: Array<{ work_item_id: string; note: string }> = [];
+  readonly handoffs: SimHandoff[] = [];
+  /** get_channel_usage result (tests replace it to simulate alarms). */
+  channelUsage: Record<string, unknown> = sampleChannelUsage();
   channelEnabled = true;
   private readonly roleByToken: Map<string, LlmRole>;
   private seq = 0;
@@ -395,6 +446,33 @@ export class SimulatedPlatform {
           })),
         };
       }
+      case 'create_handoff_link': {
+        const t = this.threads.get(str('thread_id'));
+        if (!t) throw new SimToolError('not_found', 'Thread not found');
+        if (t.channel !== 'whatsapp') throw new SimToolError('not_whatsapp_thread');
+        const now = new Date(this.nowIso());
+        const lastDay = this.handoffs.filter(
+          (h) =>
+            h.thread_id === t.thread_id && now.getTime() - new Date(h.created_at).getTime() < HANDOFF_TTL_MS,
+        );
+        if (lastDay.length >= HANDOFF_MAX_PER_DAY) throw new SimToolError('rate_limited');
+        // A new link revokes the previous unused one.
+        for (const h of lastDay) if (h.status === 'active') h.status = 'revoked';
+        const n = ++this.seq;
+        const h: SimHandoff = {
+          handoff_id: `hof_sim-${n}`,
+          thread_id: t.thread_id,
+          reason: str('reason'),
+          url: `https://www.oliveratech.com/?h=sim-handoff-${n}`,
+          created_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + HANDOFF_TTL_MS).toISOString(),
+          status: 'active',
+        };
+        this.handoffs.push(h);
+        return { handoff_id: h.handoff_id, url: h.url, expires_at: h.expires_at };
+      }
+      case 'get_channel_usage':
+        return { ...this.channelUsage, ...(a.month ? { month: a.month } : {}) };
       case 'mark_conversation_handled': {
         const t = [...this.threads.values()].find((x) => x.work_item_id === str('work_item_id'));
         if (!t) throw new Error('Work item not found or already handled');
@@ -409,7 +487,10 @@ export class SimulatedPlatform {
 
   private buildServer(role: LlmRole): McpServer {
     const server = new McpServer({ name: 'oliveratech-platform-sim', version: '0.1.0' });
-    const names = this.opts.strictRoles === false ? ALL_TOOLS : ROLE_TOOLS[role];
+    const omit = new Set(this.opts.omitTools ?? []);
+    const names = (this.opts.strictRoles === false ? ALL_TOOLS : ROLE_TOOLS[role]).filter(
+      (n) => !omit.has(n),
+    );
     for (const name of names) {
       const shape = SHAPES[name];
       server.registerTool(
@@ -422,7 +503,8 @@ export class SimulatedPlatform {
           try {
             result = { ok: true, data: this.handle(role, name, a) };
           } catch (e) {
-            result = { ok: false, error: { code: 'not_found', message: (e as Error).message } };
+            const code = e instanceof SimToolError ? e.code : 'not_found';
+            result = { ok: false, error: { code, message: (e as Error).message } };
           }
           return {
             content: [{ type: 'text' as const, text: JSON.stringify(result) }],

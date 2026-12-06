@@ -1,15 +1,29 @@
 import type { LlmRole } from '../config/roles.js';
+import { runChannelUsageAlarms, type CodeJobContext } from './channel-usage.js';
 
 /**
  * Scheduled supervisory jobs. They read metric tools and write a digest; they are never in the
  * customer path. The worker runs them when due; or run `pnpm jobs run-due` from any scheduler (cron…).
+ *
+ * Two kinds: agent jobs (`prompt`: the role's agent runs with its model and budget) and code jobs
+ * (`run`: deterministic tool calls formatted by code, no model).
  */
-export interface JobDefinition {
+interface JobBase {
   name: string;
   role: LlmRole;
   every: 'daily' | 'weekly';
-  prompt: string;
 }
+export interface AgentJobDefinition extends JobBase {
+  prompt: string;
+  run?: never;
+}
+export interface CodeJobDefinition extends JobBase {
+  run: (ctx: CodeJobContext) => Promise<string>;
+  prompt?: never;
+}
+export type JobDefinition = AgentJobDefinition | CodeJobDefinition;
+
+export const isCodeJob = (j: JobDefinition): j is CodeJobDefinition => typeof j.run === 'function';
 
 export const JOBS: readonly JobDefinition[] = [
   {
@@ -43,6 +57,13 @@ export const JOBS: readonly JobDefinition[] = [
     prompt:
       'Revisión semanal: get_funnel_stats (days=7), get_conversation_stats (days=7) y list_unanswered_questions. ' +
       'Propón entradas nuevas para la KB y mejoras de copy. No envíes mensajes.',
+  },
+  {
+    // Daily alarms; on Mondays (America/La_Paz) also the weekly channel report. Code only, no model.
+    name: 'channel-usage-alarms',
+    role: 'ceo',
+    every: 'daily',
+    run: runChannelUsageAlarms,
   },
 ];
 

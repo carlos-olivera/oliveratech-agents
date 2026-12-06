@@ -10,6 +10,7 @@ export function orchestratorSession(o: Orchestrator): WorkerSession & { orchestr
   return {
     orchestrator: o,
     call: (role, tool, args) => o.callTool(role, tool, args),
+    hasTool: (role, tool) => o.hasTool(role, tool),
     runTurn: (input) => o.runTurn(input),
     escalate: (reason, { leadId, conversationId }) =>
       o.escalate(reason, null, newConversationContext({ conversationId, channel: 'whatsapp', leadId })),

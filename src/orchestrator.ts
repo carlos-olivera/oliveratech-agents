@@ -20,6 +20,7 @@ import {
   type OrchestratorContext,
 } from './agents/context.js';
 import { buildCustomerGraph, buildSupervisoryAgent, type OtAgent } from './agents/graph.js';
+import { handoffLinkInEvidence } from './agents/handoff.js';
 import { BudgetedModel, findBudgetError, withRunBudget, type UsageStore } from './budget/budget.js';
 import type { Config } from './config/env.js';
 import { isLlmRole, LLM_ROLES, type LlmRole } from './config/roles.js';
@@ -27,6 +28,7 @@ import { RUN_INPUT_GUARDRAILS, RUN_OUTPUT_GUARDRAILS } from './guardrails/index.
 import type { RoleConnection } from './mcp/connection.js';
 import type { Logger } from './observability/logger.js';
 import { minimizeForModel, redactText } from './observability/redact.js';
+import { PlatformToolError, unwrapToolResult } from './worker/platform.js';
 import { trimHistory, type ConversationStore } from './stores/conversations.js';
 
 /** Customer-facing texts produced by CODE (not by a model) when a run cannot finish normally. */
@@ -53,6 +55,16 @@ export interface TurnResult {
   detail?: string;
   /** True when an agent already called send_message during this turn (channel bridges must not resend). */
   messageSent?: boolean;
+  /** True when an agent obtained a web handoff link during this turn (create_handoff_link). */
+  handoffLinkSent?: boolean;
+}
+
+/** Deterministic tool access for code-only jobs (no model involved). */
+export interface CodeJobTools {
+  /** The role's connection lists this tool (older platforms may not). */
+  has(tool: string): boolean;
+  /** Calls a tool and returns the unwrapped data; throws PlatformToolError on `{ ok: false }`. */
+  call(tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 export interface OrchestratorDeps {
@@ -178,6 +190,11 @@ export class Orchestrator {
     return conn.call(tool, args);
   }
 
+  /** Whether the platform listed `tool` for this role (tools of newer platform versions may be absent). */
+  hasTool(role: LlmRole, tool: string): boolean {
+    return !!this.d.connections[role]?.toolNames.includes(tool);
+  }
+
   /** Status of a pending approval (null if unknown), e.g. to know when a paused conversation was decided. */
   async approvalStatus(id: string): Promise<PendingApproval['status'] | null> {
     return (await this.d.approvals.get(id))?.status ?? null;
@@ -190,6 +207,8 @@ export class Orchestrator {
     channel: Channel;
     leadId?: string | null;
     threadId?: string | null;
+    /** Set by the worker: a web handoff link was already sent in this conversation in the last 24 h. */
+    handoffLinkRecent?: boolean;
     text: string;
   }): Promise<TurnResult> {
     const ctx = newConversationContext(input);
@@ -386,6 +405,7 @@ export class Orchestrator {
         reply,
         agent: lastAgent,
         messageSent: ctx.evidence.some((e) => e.tool === 'send_message'),
+        ...(handoffLinkInEvidence(ctx.evidence) ? { handoffLinkSent: true } : {}),
       },
       save: { history: result.history, lastAgent },
     };
@@ -462,6 +482,37 @@ export class Orchestrator {
     const outcome = await this.execute(agent, [{ role: 'user', content: prompt }], ctx, 'job');
     this.d.logger.info('job finished', { job, role, status: outcome.result.status });
     return outcome.result;
+  }
+
+  /**
+   * Code-only supervisory job: no model and no budget, only deterministic tool calls through the role's
+   * own connection. Honours the kill switch like runJob. Returns the digest text as `reply`.
+   */
+  async runCodeJob(
+    job: string,
+    role: LlmRole,
+    run: (tools: CodeJobTools) => Promise<string>,
+  ): Promise<TurnResult> {
+    if (!this.d.config.agentsEnabled) return { status: 'disabled', reply: '', agent: role };
+    const conn = this.d.connections[role];
+    if (!conn) throw new Error(`No platform connection for role ${role}`);
+    const tools: CodeJobTools = {
+      has: (tool) => conn.toolNames.includes(tool),
+      call: async (tool, args) => unwrapToolResult(tool, await conn.call(tool, args)),
+    };
+    this.d.logger.info('job started', { job, role, mode: 'code' });
+    try {
+      const reply = await run(tools);
+      this.d.logger.info('job finished', { job, role, status: 'completed' });
+      return { status: 'completed', reply, agent: role };
+    } catch (e) {
+      this.d.logger.error('job failed', {
+        job,
+        role,
+        err: e instanceof PlatformToolError ? e.message : (e as Error).name,
+      });
+      return { status: 'error', reply: '', agent: role, detail: 'error' };
+    }
   }
 
   async close(): Promise<void> {

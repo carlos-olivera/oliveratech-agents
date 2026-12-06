@@ -1,4 +1,11 @@
 import { CHANNEL_RE, CONVERSATION_ID_RE, type Channel } from '../agents/context.js';
+import {
+  AUDIO_REPLIES,
+  HANDOFF_DEDUPE_MS,
+  HANDOFF_TOOL,
+  recentLinkInMessages,
+  safeHandoffUrl,
+} from '../agents/handoff.js';
 import { approvalFor } from '../approvals/policy.js';
 import { CUSTOMER_PATH_ROLES, type LlmRole } from '../config/roles.js';
 import type { Logger } from '../observability/logger.js';
@@ -7,10 +14,13 @@ import { backoffDelayMs } from './backoff.js';
 import { ledgerKey, pruneLedger, type LedgerEntries, type LedgerEntry, type LedgerStore } from './ledger.js';
 import {
   buildCustomerText,
+  isVoiceOnly,
   parseConversation,
   parsePending,
+  pendingInbound,
   PlatformToolError,
   unwrapToolResult,
+  type ConversationMessage,
   type PendingItem,
 } from './platform.js';
 
@@ -27,12 +37,16 @@ export interface TurnInput {
   leadId: string | null;
   threadId: string | null;
   text: string;
+  /** Only present (true) when a web handoff link was already sent in this thread in the last 24 h. */
+  handoffLinkRecent?: boolean;
 }
 
 /** What the worker needs from a connected orchestrator (see session.ts for the real adapter). */
 export interface WorkerSession {
   /** Deterministic tool call through a role's own connection (code, never a model). */
   call(role: LlmRole, tool: string, args: Record<string, unknown>): Promise<unknown>;
+  /** Whether the platform listed `tool` for the role (newer tools may be missing on older platforms). */
+  hasTool(role: LlmRole, tool: string): boolean;
   runTurn(input: TurnInput): Promise<TurnResult>;
   /** escalate_to_human with a fixed reason code (never customer text). */
   escalate(reason: string, o: { leadId: string | null; conversationId: string }): Promise<boolean>;
@@ -244,7 +258,14 @@ export class Worker {
       entries[key] = e;
       await this.persist();
     };
-    if (!e) e = { stage: 'failed', workItemId: item.work_item_id, failures: 0, updatedAt: '' };
+    if (!e)
+      e = {
+        stage: 'failed',
+        workItemId: item.work_item_id,
+        threadId: item.thread_id,
+        failures: 0,
+        updatedAt: '',
+      };
 
     try {
       if (e.stage === 'handled') return true; // platform not caught up yet: nothing to do
@@ -275,12 +296,31 @@ export class Worker {
 
       const channel = item.channel && CHANNEL_RE.test(item.channel) ? item.channel : 'whatsapp';
       const leadId = item.lead_id ?? conv.lead_id;
+      const linkRecent = this.recentHandoff(item.thread_id, conv.messages, entries);
+
+      if (channel === 'whatsapp' && isVoiceOnly(pendingInbound(conv.messages))) {
+        // Voice notes only: answered by code with a fixed text (no model, no transcription).
+        const v = await this.answerVoiceNotes(session, item, leadId, conv.freeTextAllowed, linkRecent);
+        this.log.info('voice notes answered by code', { workItemId: item.work_item_id, status: v.status });
+        await touch({
+          stage: 'ran',
+          status: v.status,
+          agent: 'attention',
+          freeText: conv.freeTextAllowed,
+          failures: e.failures,
+          reply: v.reply,
+          ...(v.linked ? { handoffAt: this.now().toISOString() } : {}),
+        });
+        return await this.finish(session, item, e, touch);
+      }
+
       const r = await session.runTurn({
         conversationId,
         channel,
         leadId,
         threadId: item.thread_id,
         text,
+        ...(linkRecent ? { handoffLinkRecent: true } : {}),
       });
       this.log.info('turn finished', {
         workItemId: item.work_item_id,
@@ -306,6 +346,7 @@ export class Worker {
         freeText: conv.freeTextAllowed,
         failures: e.failures,
         ...(r.messageSent ? {} : { reply: r.reply }),
+        ...(r.handoffLinkSent ? { handoffAt: this.now().toISOString() } : {}),
       });
       return await this.finish(session, item, e, touch);
     } catch (err) {
@@ -345,14 +386,16 @@ export class Worker {
     };
     if (entry.stage === 'ran') {
       await update({ stage: 'delivering' });
+      let sent = true;
       if (entry.reply !== undefined) {
-        await this.deliver(session, item, conversationId, item.lead_id, entry.freeText === true, {
+        sent = await this.deliver(session, item, conversationId, item.lead_id, entry.freeText === true, {
           status: (entry.status ?? 'completed') as TurnResult['status'],
           reply: entry.reply,
           agent: entry.agent ?? null,
         });
       }
-      await update({ stage: 'delivered', reply: undefined });
+      // A link the customer never received does not count towards the 24 h rule.
+      await update({ stage: 'delivered', reply: undefined, ...(sent ? {} : { handoffAt: undefined }) });
     } else if (entry.stage === 'delivering') {
       // Crashed while sending: the message may or may not have left. At most once: never resend.
       this.log.warn('reply delivery outcome unknown after restart; not resending', {
@@ -403,6 +446,7 @@ export class Worker {
    * unless an agent already sent one during the turn. The same approval policy as agent calls applies;
    * when it would need a human, or the channel window is closed, the reply is not sent and a human is
    * alerted instead. Delivery errors never throw: the item is still marked handled after escalating.
+   * Returns false when the reply did not reach the customer.
    */
   private async deliver(
     session: WorkerSession,
@@ -411,18 +455,18 @@ export class Worker {
     leadId: string | null,
     freeTextAllowed: boolean,
     r: Pick<TurnResult, 'status' | 'reply' | 'agent' | 'messageSent'>,
-  ): Promise<void> {
-    if (r.messageSent) return;
+  ): Promise<boolean> {
+    if (r.messageSent) return true;
     const body = r.reply.trim().slice(0, MAX_REPLY_CHARS);
-    if (!body) return;
+    if (!body) return false;
     const esc = (reason: string) => session.escalate(reason, { leadId, conversationId });
     if (!leadId) {
       await esc('reply_not_sent:no_lead');
-      return;
+      return false;
     }
     if (!freeTextAllowed) {
       await esc('reply_not_sent:window_closed');
-      return;
+      return false;
     }
     const role: LlmRole = (CUSTOMER_PATH_ROLES as readonly string[]).includes(r.agent ?? '')
       ? (r.agent as LlmRole)
@@ -431,18 +475,68 @@ export class Worker {
     const policy = approvalFor(role, 'send_message', args);
     if (policy.required) {
       await esc(`reply_not_sent:needs_review:${policy.reasons.join(',')}`);
-      return;
+      return false;
     }
     try {
       unwrapToolResult('send_message', await session.call(role, 'send_message', args));
       this.log.info('reply delivered', { workItemId: item.work_item_id, via: role });
+      return true;
     } catch (e) {
       this.log.warn('reply delivery failed', {
         workItemId: item.work_item_id,
         err: e instanceof PlatformToolError ? e.message : (e as Error).name,
       });
       await esc(e instanceof PlatformToolError ? 'reply_rejected_by_platform' : 'reply_delivery_unknown');
+      return false;
     }
+  }
+
+  // ------------------------------------------------------------------ web handoff
+
+  /**
+   * One handoff link per thread every 24 h, decided by code: an outbound message with a link in the
+   * conversation, or a ledger entry of this thread that delivered one (covers platforms that do not echo
+   * outbound text).
+   */
+  private recentHandoff(threadId: string, messages: readonly ConversationMessage[], entries: LedgerEntries) {
+    const now = this.now();
+    if (recentLinkInMessages(messages, now)) return true;
+    const cutoff = now.getTime() - HANDOFF_DEDUPE_MS;
+    return Object.values(entries).some(
+      (x) => x.threadId === threadId && !!x.handoffAt && new Date(x.handoffAt).getTime() >= cutoff,
+    );
+  }
+
+  /**
+   * Fixed reply to a batch of voice notes (we do not listen to or transcribe audio): the web link (voice
+   * assistant) the first time in 24 h, a plain text otherwise. Without the tool (older platform), or if
+   * the platform refuses (rate_limited…), the customer still gets an answer, without a link.
+   */
+  private async answerVoiceNotes(
+    session: WorkerSession,
+    item: PendingItem,
+    leadId: string | null,
+    freeTextAllowed: boolean,
+    linkRecent: boolean,
+  ): Promise<{ status: string; reply: string; linked: boolean }> {
+    if (linkRecent)
+      return { status: 'voice_note_link_already_sent', reply: AUDIO_REPLIES.linkAlreadySent, linked: false };
+    // Only issue a link that can be delivered (otherwise deliver() alerts a human instead).
+    if (leadId && freeTextAllowed && session.hasTool('attention', HANDOFF_TOOL)) {
+      try {
+        const d = unwrapToolResult(
+          HANDOFF_TOOL,
+          await session.call('attention', HANDOFF_TOOL, { thread_id: item.thread_id, reason: 'voice_note' }),
+        );
+        const url = safeHandoffUrl(d.url);
+        if (url) return { status: 'voice_note_link', reply: AUDIO_REPLIES.withLink(url), linked: true };
+        this.log.warn('handoff link ignored: unexpected url shape', { workItemId: item.work_item_id });
+      } catch (err) {
+        if (!(err instanceof PlatformToolError)) throw err;
+        this.log.warn('handoff link not issued', { workItemId: item.work_item_id, err: err.message });
+      }
+    }
+    return { status: 'voice_note_no_link', reply: AUDIO_REPLIES.noLink, linked: false };
   }
 
   private async mark(session: WorkerSession, item: PendingItem, note: string): Promise<void> {

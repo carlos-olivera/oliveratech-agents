@@ -112,6 +112,9 @@ Son adaptadores de archivo detrás de interfaces (`ConversationStore`, `Approval
 2. Por cada ítem (el más antiguo primero, de a uno): `read_conversation`, arma el texto del cliente (los
    mensajes entrantes posteriores a la última respuesta; los no textuales solo por tipo, p. ej.
    `[imagen]`; máximo 4.000 caracteres) y llama `runTurn` con `conversationId = wa_<thread_id>`.
+   Si lo pendiente son **solo notas de voz**, no llama al modelo: responde un texto fijo con un enlace a la
+   web (`create_handoff_link`, como mucho uno por hilo cada 24 horas) o sin enlace si ya se envió uno o la
+   plataforma no ofrece la herramienta. Ver [agentes.md](agentes.md#de-whatsapp-a-la-web).
 3. Entrega la respuesta con `send_message` (`kind=reply` en el hilo entrante, con la identidad del agente
    que respondió) salvo que el agente ya haya enviado un mensaje en ese turno. Aplica la misma política de
    aprobación que a los agentes; si la respuesta requeriría revisión o la ventana del canal está cerrada,

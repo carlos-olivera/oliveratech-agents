@@ -49,13 +49,14 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
 - **Herramientas:** `get_lead`, `search_knowledge`, `get_policy`, `get_prices`, `get_order_status`,
   `upsert_lead`, `record_consent`, `log_interaction`, `schedule_follow_up`, `check_eligibility`,
   `open_case`, `escalate_to_human`, `send_message`, `record_conversation_outcome`,
-  `report_unanswered_question` y las de la cola de mensajería `list_pending_conversations`,
-  `read_conversation`, `mark_conversation_handled` (18 en total).
+  `report_unanswered_question`, `create_handoff_link` y las de la cola de mensajería
+  `list_pending_conversations`, `read_conversation`, `mark_conversation_handled` (19 en total).
 - **Cola de mensajería (solo código):** esas tres herramientas (permisos `conversation:read` /
   `conversation:write` en la plataforma) las llama el **worker** con la identidad de `attention`, nunca el
   modelo: no se le ofrecen (`CODE_ONLY_TOOLS`) y no requieren aprobación humana. El worker lee la cola,
   arma el texto del cliente, corre el turno, entrega la respuesta y marca el ítem como atendido. Ver
   [deployment.md](deployment.md).
+- **Continuar en la web (WhatsApp):** ver [abajo](#de-whatsapp-a-la-web).
 - **Nunca:** cotiza, cobra ni confirma pagos (no tiene esas herramientas).
 - **Handoffs:** → `sales`, → `support`. **Modelo:** barato (`gpt-5.4-nano`).
 
@@ -64,7 +65,8 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
 - **Hace:** elegibilidad, cotización (`create_quote`), presentación y aceptación de condiciones, envío
   de la cotización y del QR por plantilla, confirmación doble de datos de entrega.
 - **Herramientas:** las de lectura de atención + `move_lead_stage`, `create_quote`, `get_quote`,
-  `accept_quote_terms`, `issue_charge`, `confirm_provisioning_data`, `list_abandoned_quotes`.
+  `accept_quote_terms`, `issue_charge`, `confirm_provisioning_data`, `list_abandoned_quotes`,
+  `create_handoff_link`. Quien prefiere seguir por WhatsApp puede cotizar y comprar por ahí igual que antes.
 - **Nunca:** calcula, redondea ni convierte montos; concede descuentos o excepciones; construye enlaces de
   QR; da algo por pagado sin `get_order_status`.
 - **Handoffs:** → `support`. **Modelo:** `gpt-5.4-mini`.
@@ -76,17 +78,19 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
 - **Herramientas:** lectura + `get_order`, `log_interaction`, `schedule_follow_up`,
   `confirm_provisioning_data`, `open_case`, `update_case`, `escalate_to_human`, `send_message`,
   `list_unanswered_questions`, `get_conversation_stats`, `record_conversation_outcome`,
-  `report_unanswered_question`.
+  `report_unanswered_question`, `create_handoff_link` (soportes largos en WhatsApp).
 - **Nunca:** reembolsa, promete montos o plazos, cierra casos de dinero o legales (la plataforma lo impide).
 - **Handoffs:** → `sales`. **Modelo:** `gpt-5.4-mini`.
 
 ### ceo — resumen diario (supervisión)
 
 - **Hace:** tarea `ceo-daily-digest`: embudo, conversaciones, tareas abiertas, cotizaciones
-  abandonadas, preguntas sin respuesta → resumen y decisiones pendientes para Carlos.
+  abandonadas, preguntas sin respuesta → resumen y decisiones pendientes para Carlos. Con su identidad
+  corre también `channel-usage-alarms` (ver [abajo](#alarmas-de-uso-de-canales)), que es código, no modelo.
 - **Herramientas:** `get_order`, `get_order_status`, `get_quote`, `get_ledger_summary`,
   `list_board_tasks`, `search_knowledge`, `get_policy`, `get_prices`, `escalate_to_human`,
-  `get_funnel_stats`, `list_abandoned_quotes`, `list_unanswered_questions`, `get_conversation_stats`.
+  `get_funnel_stats`, `list_abandoned_quotes`, `list_unanswered_questions`, `get_conversation_stats`,
+  `get_channel_usage`.
 - **Nunca:** decide precios, gastos, descuentos, reembolsos ni compromisos; los propone.
 
 ### finance_supervisor — control financiero (supervisión)
@@ -95,7 +99,7 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
   inconsistencias.
 - **Herramientas:** `get_order`, `get_order_status`, `get_quote`, `get_ledger_summary`,
   `get_settlement_info`, `list_board_tasks`, `escalate_to_human`, `get_funnel_stats`,
-  `list_abandoned_quotes`.
+  `list_abandoned_quotes`, `get_channel_usage`.
 - **Nunca:** registra, corrige o aprueba movimientos, pagos, reembolsos o precios (solo lectura).
 
 ### marketing — hallazgos y propuestas (supervisión)
@@ -113,8 +117,44 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
 - **Hace:** tarea `qa-daily-review`: tasa de resolución, escalamientos, huecos de la KB, verificación de
   que las políticas clave respondan.
 - **Herramientas:** `search_knowledge`, `get_policy`, `get_prices`, `get_quote`, `get_order_status`,
-  `list_unanswered_questions`, `get_conversation_stats` (solo lectura).
+  `list_unanswered_questions`, `get_conversation_stats`, `get_channel_usage` (solo lectura).
 - **Nunca:** cambia precios, políticas ni estados; no atiende clientes.
+
+## De WhatsApp a la web
+
+Regla aprobada: **WhatsApp resuelve en 1 a 3 mensajes** lo rápido (estado de un pedido, horarios, una
+pregunta de la base de conocimiento). Cuando la conversación pasa a **cotizar, comprar, confirmar datos**
+(dominio, correo de administrador, NIT) o a un **soporte largo**, el agente pide a la plataforma un enlace
+(`create_handoff_link`, solo para hilos de WhatsApp) y lo manda **en la misma respuesta**, para seguir en
+la web con chat y panel de voz. El enlace es personal, de un solo uso y vale 24 horas.
+
+- **Un enlace por conversación cada 24 horas.** El worker (código) sabe si ya se envió uno —por los
+  mensajes salientes del hilo y por su ledger— y se lo indica al agente en el contexto
+  (`enlace_web_ya_enviado_24h`). Solo se genera otro si el cliente lo pide.
+- **Nadie se queda sin atención:** si el cliente prefiere seguir por WhatsApp, no abre el enlace o
+  insiste, se lo sigue atendiendo por ahí (con los handoffs a ventas y soporte de siempre).
+- **Notas de voz:** no se escuchan ni se transcriben. Si lo pendiente de un hilo son **solo audios**, el
+  worker responde por código, sin modelo, con un texto fijo y el enlace al asistente de voz de la web
+  (`reason=voice_note`). Si ya se envió un enlace en las últimas 24 horas, responde un texto fijo sin
+  enlace. Un audio que llega junto con texto lo ve el agente como `[audio]`.
+- **Plataformas anteriores:** las herramientas se descubren por MCP. Si la plataforma no ofrece
+  `create_handoff_link`, el contexto dice `enlace_web: no disponible`, el agente atiende todo por WhatsApp
+  y los audios reciben un texto fijo sin enlace. Nada falla.
+- El texto con el enlace nunca lleva teléfonos ni datos personales; la URL se copia tal como la devuelve la
+  plataforma (el worker además valida que sea `https` antes de enviarla).
+
+## Alarmas de uso de canales
+
+Tarea `channel-usage-alarms` (rol `ceo`, diaria). Es **determinista**: llama `get_channel_usage` y arma
+la sección del informe por código, sin modelo (no consume presupuesto de modelos).
+
+- Alarmas con su nivel: 🟢 info, 🟡 aviso, 🔴 crítica (las más graves primero).
+- Los **lunes** (hora de Bolivia, `America/La_Paz`) agrega el informe semanal: minutos de voz, estado de
+  los créditos de voz, conversaciones por canal y enlaces a la web enviados, abiertos y tasa de desvío.
+- Solo escribe en los informes (`<OT_DATA_DIR>/digests/`); **nunca** envía mensajes a clientes.
+- Cada alarma crítica abre **una** tarea del directorio por mes con `escalate_to_human` (motivo
+  `channel_usage_critical:<código>`), y solo si el rol tiene esa herramienta.
+- Si la plataforma no ofrece la herramienta o responde con error, el informe dice "métrica no disponible".
 
 ## channel_gateway (no es un agente)
 
