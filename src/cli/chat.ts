@@ -6,7 +6,7 @@
  *   echo "Hola, quiero 3 licencias" | pnpm chat --conversation demo-1 --lead lead_demo-1 --thread thr_demo-1
  */
 import { parseArgs } from 'node:util';
-import { CHANNEL_RE } from '../agents/context.js';
+import { CHANNEL_RE, CONVERSATION_ID_RE } from '../agents/context.js';
 import { CUSTOMER_PATH_ROLES } from '../config/roles.js';
 import { fail, loadCliConfig, start, readStdin } from './common.js';
 
@@ -20,7 +20,7 @@ const { values } = parseArgs({
   },
 });
 const conversationId = values.conversation;
-if (!conversationId || !/^[A-Za-z0-9_.-]{1,120}$/.test(conversationId)) {
+if (!conversationId || !CONVERSATION_ID_RE.test(conversationId)) {
   fail(
     'Usage: pnpm chat --conversation <id> [--channel web_chat] [--lead lead_x] [--thread thr_x] < message.txt',
   );

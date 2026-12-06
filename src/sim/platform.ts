@@ -24,6 +24,26 @@ export interface SimOptions {
   /** true (default) = platform behaviour: each token only lists its role's tools. false = misconfigured server that lists every tool to everyone (to test the client-side filter). */
   strictRoles?: boolean;
   tokens?: Readonly<Record<LlmRole, string>>;
+  /** Clock for queue timestamps (default: a fixed fake clock that advances 1 s per event). */
+  now?: () => Date;
+}
+
+/** One message of a simulated messaging thread (fake data). */
+export interface SimMessage {
+  at: string;
+  direction: 'inbound' | 'outbound';
+  text: string | null;
+  type: string;
+  verified?: boolean;
+}
+
+export interface SimThread {
+  thread_id: string;
+  lead_id: string;
+  channel: string;
+  messages: SimMessage[];
+  /** Open work item for this thread (null once handled, until a new inbound message arrives). */
+  work_item_id: string | null;
 }
 
 interface SimOrder {
@@ -87,7 +107,12 @@ const SHAPES: Record<string, z.ZodRawShape> = {
   list_unanswered_questions: { limit: z.number().int().optional() },
   list_abandoned_quotes: { days: z.number().int().optional() },
   get_ledger_summary: { from: z.string().optional(), to: z.string().optional() },
+  list_pending_conversations: { limit: z.number().int().optional() },
+  read_conversation: { thread_id: z.string() },
+  mark_conversation_handled: { work_item_id: z.string(), note: z.string().max(500).optional() },
 };
+
+const WINDOW_MS = 24 * 3_600_000;
 
 export class SimulatedPlatform {
   readonly calls: SimCall[] = [];
@@ -117,8 +142,13 @@ export class SimulatedPlatform {
       },
     ],
   ]);
+  /** Messaging work queue (simulated WhatsApp-like channel). */
+  readonly threads = new Map<string, SimThread>();
+  readonly handled: Array<{ work_item_id: string; note: string }> = [];
+  channelEnabled = true;
   private readonly roleByToken: Map<string, LlmRole>;
   private seq = 0;
+  private tick = 0;
 
   constructor(private readonly opts: SimOptions = {}) {
     const tokens = opts.tokens ?? SIM_TOKENS;
@@ -127,6 +157,74 @@ export class SimulatedPlatform {
 
   private id(prefix: string) {
     return `${prefix}_sim-${++this.seq}`;
+  }
+
+  private nowIso(): string {
+    if (this.opts.now) return this.opts.now().toISOString();
+    return new Date(Date.UTC(2026, 11, 6, 12, 0, 0) + ++this.tick * 1000).toISOString();
+  }
+
+  /** Test/demo helper: what the channel bridge does when a verified customer message arrives. */
+  simulateInbound(
+    threadId: string,
+    leadId: string,
+    text: string | null,
+    o: { type?: string; channel?: string } = {},
+  ): SimThread {
+    let t = this.threads.get(threadId);
+    if (!t) {
+      t = {
+        thread_id: threadId,
+        lead_id: leadId,
+        channel: o.channel ?? 'whatsapp',
+        messages: [],
+        work_item_id: null,
+      };
+      this.threads.set(threadId, t);
+    }
+    t.messages.push({
+      at: this.nowIso(),
+      direction: 'inbound',
+      text,
+      type: o.type ?? 'text',
+      verified: true,
+    });
+    t.work_item_id ??= this.id('wi');
+    return t;
+  }
+
+  private lastInbound(t: SimThread): SimMessage | undefined {
+    return t.messages.filter((m) => m.direction === 'inbound').at(-1);
+  }
+
+  private windowOf(t: SimThread) {
+    const last = this.lastInbound(t);
+    const expires = last ? new Date(new Date(last.at).getTime() + WINDOW_MS).toISOString() : null;
+    const open = !!expires && new Date(this.nowIso()).getTime() < new Date(expires).getTime();
+    return { open, last_inbound_at: last?.at ?? null, expires_at: expires };
+  }
+
+  private pendingItems(limit: number) {
+    return [...this.threads.values()]
+      .filter((t) => t.work_item_id)
+      .map((t) => {
+        const w = this.windowOf(t);
+        const lastOut = t.messages.map((m) => m.direction).lastIndexOf('outbound');
+        const pending = t.messages.slice(lastOut + 1).filter((m) => m.direction === 'inbound');
+        return {
+          work_item_id: t.work_item_id!,
+          channel: t.channel,
+          lead_id: t.lead_id,
+          thread_id: t.thread_id,
+          pending_count: pending.length,
+          last_message_type: pending.at(-1)?.type ?? 'text',
+          last_inbound_at: w.last_inbound_at,
+          window_open: w.open,
+          window_expires_at: w.expires_at,
+        };
+      })
+      .sort((a, b) => String(a.last_inbound_at).localeCompare(String(b.last_inbound_at)))
+      .slice(0, limit);
   }
 
   private handle(role: LlmRole, tool: string, a: Record<string, unknown>): unknown {
@@ -253,6 +351,9 @@ export class SimulatedPlatform {
         const band = auto && a.declares_new_condition !== true ? 'auto' : 'draft_for_approval';
         const m = { message_id: this.id('msg'), band, kind, role };
         this.outbox.push(m);
+        const thread = this.threads.get(str('thread_id'));
+        if (thread && band === 'auto')
+          thread.messages.push({ at: this.nowIso(), direction: 'outbound', text: str('body'), type: 'text' });
         return { messageId: m.message_id, band, status: band === 'auto' ? 'approved' : 'pending_approval' };
       }
       case 'get_funnel_stats':
@@ -272,6 +373,35 @@ export class SimulatedPlatform {
         return { totals: [], simulated: true };
       case 'get_settlement_info':
         return { latest: null, simulated: true };
+      case 'list_pending_conversations': {
+        if (!this.channelEnabled) return { channel_enabled: false, items: [] };
+        const limit = typeof a.limit === 'number' ? Math.min(Math.max(a.limit, 1), 100) : 20;
+        return { channel_enabled: true, items: this.pendingItems(limit) };
+      }
+      case 'read_conversation': {
+        const t = this.threads.get(str('thread_id'));
+        if (!t) throw new Error('Thread not found');
+        const w = this.windowOf(t);
+        return {
+          thread_id: t.thread_id,
+          lead_id: t.lead_id,
+          channel: t.channel,
+          initiated_by: 'customer',
+          window: { ...w, free_text_allowed: w.open },
+          open_work_item_id: t.work_item_id,
+          messages: t.messages.map((m) => ({
+            ...m,
+            ...(m.direction === 'outbound' ? { delivery_status: 'sent' } : {}),
+          })),
+        };
+      }
+      case 'mark_conversation_handled': {
+        const t = [...this.threads.values()].find((x) => x.work_item_id === str('work_item_id'));
+        if (!t) throw new Error('Work item not found or already handled');
+        t.work_item_id = null;
+        this.handled.push({ work_item_id: str('work_item_id'), note: str('note') });
+        return { work_item_id: str('work_item_id'), status: 'handled' };
+      }
       default:
         return { ok: true, simulated: true };
     }

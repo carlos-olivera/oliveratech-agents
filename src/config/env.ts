@@ -29,7 +29,28 @@ export interface Config {
   maxTurns: number;
   dataDir: string;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
+  worker: WorkerConfig;
 }
+
+/** Long-running worker (`src/cli/worker.ts`): queue polling, scheduled jobs and health endpoint. */
+export interface WorkerConfig {
+  pollSeconds: number;
+  /** Slower interval used after a cycle that found the queue empty. */
+  idlePollSeconds: number;
+  maxItemsPerCycle: number;
+  /** How often due supervisory jobs are checked. 0 = never (run `jobs run-due` from cron instead). */
+  jobsCheckMinutes: number;
+  /** Health endpoint port (`PORT`, set by Railway). */
+  port: number;
+}
+
+export const DEFAULT_WORKER: WorkerConfig = {
+  pollSeconds: 10,
+  idlePollSeconds: 30,
+  maxItemsPerCycle: 10,
+  jobsCheckMinutes: 15,
+  port: 8080,
+};
 
 /** Cheap model for triage, stronger model for sales/support and supervisory digests. */
 export const DEFAULT_MODELS: Readonly<Record<LlmRole, string>> = {
@@ -47,7 +68,7 @@ export const DEFAULT_BUDGET: Budget = {
   runMaxTokens: 60_000,
   runMaxUsd: 0.05,
   dayMaxTokens: 2_000_000,
-  dayMaxUsd: 1.0,
+  dayMaxUsd: 0.25,
 };
 
 const BUDGET_KEYS = {
@@ -69,14 +90,27 @@ const usd = z.coerce.number().min(0).max(1_000);
 /** Bearer tokens are opaque; the platform accepts [A-Za-z0-9._~+/=-]{20,4096}. */
 const token = z.string().regex(/^[A-Za-z0-9._~+/=-]{20,4096}$/, 'must be 20+ token characters');
 
+/** Railway private network hostnames (`<service>.railway.internal`): traffic never leaves the project. */
+const RAILWAY_INTERNAL_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+railway\.internal$/;
+
+/** https anywhere; plain http only for loopback or Railway's private network. */
+export function isAllowedMcpUrl(u: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(u);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'https:') return true;
+  if (url.protocol !== 'http:') return false;
+  const host = url.hostname.toLowerCase();
+  return ['localhost', '127.0.0.1', '[::1]'].includes(host) || RAILWAY_INTERNAL_RE.test(host);
+}
+
 const urlSchema = z
   .string()
   .url()
-  .refine((u) => {
-    const url = new URL(u);
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-    return url.protocol === 'https:' || (local && url.protocol === 'http:');
-  }, 'must be https (http only for localhost)')
+  .refine(isAllowedMcpUrl, 'must be https (http only for localhost or <service>.railway.internal)')
   .refine(
     (u) => !new URL(u).username && !new URL(u).password && !new URL(u).search,
     'must not carry credentials or a query string',
@@ -162,6 +196,17 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const maxTurns = take('OT_MAX_TURNS', intIn(1, 50), 12) ?? 12;
   const dataDir = take('OT_DATA_DIR', z.string().min(1).max(500), './data') ?? './data';
   const logLevel = take('OT_LOG_LEVEL', z.enum(['debug', 'info', 'warn', 'error']), 'info') ?? 'info';
+  const W = DEFAULT_WORKER;
+  const worker: WorkerConfig = {
+    pollSeconds: take('OT_WORKER_POLL_SECONDS', intIn(2, 300), W.pollSeconds) ?? W.pollSeconds,
+    idlePollSeconds:
+      take('OT_WORKER_IDLE_POLL_SECONDS', intIn(2, 900), W.idlePollSeconds) ?? W.idlePollSeconds,
+    maxItemsPerCycle:
+      take('OT_WORKER_MAX_ITEMS_PER_CYCLE', intIn(1, 50), W.maxItemsPerCycle) ?? W.maxItemsPerCycle,
+    jobsCheckMinutes:
+      take('OT_WORKER_JOBS_CHECK_MINUTES', intIn(0, 1440), W.jobsCheckMinutes) ?? W.jobsCheckMinutes,
+    port: take('PORT', intIn(1, 65_535), W.port) ?? W.port,
+  };
 
   if (issues.length > 0 || !platformMcpUrl) {
     throw new ConfigError(issues.length > 0 ? issues : ['OT_PLATFORM_MCP_URL: required']);
@@ -178,5 +223,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     maxTurns,
     dataDir,
     logLevel,
+    worker,
   };
 }

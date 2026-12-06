@@ -63,6 +63,7 @@ sequenceDiagram
 | `src/guardrails/`       | Detectores puros + guardrails del SDK (entrada, salida, herramientas).                                                                                                                                                   |
 | `src/budget/`           | `BudgetedModel`: envuelve cada modelo, corta duro y registra consumo diario.                                                                                                                                             |
 | `src/observability/`    | Logger JSON con redacción de secretos y datos personales.                                                                                                                                                                |
+| `src/worker/`           | Worker de larga duración: cola de mensajería, entrega, idempotencia, backoff, salud.                                                                                                                                     |
 | `src/orchestrator.ts`   | Turnos de conversación, reanudación de aprobaciones, tareas programadas, escalamientos deterministas.                                                                                                                    |
 | `src/sim/`              | Plataforma **simulada** (mismo SDK MCP que la real, datos falsos).                                                                                                                                                       |
 
@@ -94,9 +95,35 @@ salta, el cliente recibe un texto seguro escrito por código y el caso se escala
 - `approvals/` ejecuciones pausadas (`RunState` serializado) con vista previa redactada para la persona.
 - `usage/` consumo diario por rol (tokens y USD) para el presupuesto diario.
 - `digests/` informes de las tareas programadas (redactados).
+- `jobs-last-run.json` última ejecución de cada tarea programada.
+- `worker/ledger.json` registro de idempotencia del worker (etapa por ítem de la cola; sin texto de la
+  conversación una vez entregada la respuesta).
 
-Son adaptadores de archivo detrás de interfaces (`ConversationStore`, `ApprovalStore`, `UsageStore`):
-para varias instancias, reemplázalos por una base de datos.
+Son adaptadores de archivo detrás de interfaces (`ConversationStore`, `ApprovalStore`, `UsageStore`,
+`LedgerStore`): por eso debe correr **una sola instancia**; para varias, reemplázalos por una base de datos.
+
+## Worker (cola de mensajería)
+
+`src/worker/` convierte el orquestador en un servicio de larga duración (ver
+[deployment.md](deployment.md)):
+
+1. Cada ciclo llama `list_pending_conversations` con la identidad de `attention` (código, no modelo).
+   Si el canal está deshabilitado en la plataforma, espera.
+2. Por cada ítem (el más antiguo primero, de a uno): `read_conversation`, arma el texto del cliente (los
+   mensajes entrantes posteriores a la última respuesta; los no textuales solo por tipo, p. ej.
+   `[imagen]`; máximo 4.000 caracteres) y llama `runTurn` con `conversationId = wa_<thread_id>`.
+3. Entrega la respuesta con `send_message` (`kind=reply` en el hilo entrante, con la identidad del agente
+   que respondió) salvo que el agente ya haya enviado un mensaje en ese turno. Aplica la misma política de
+   aprobación que a los agentes; si la respuesta requeriría revisión o la ventana del canal está cerrada,
+   no la envía y escala.
+4. Marca el ítem con `mark_conversation_handled` (`orchestrator:<estado>`). Si el turno quedó esperando
+   una aprobación humana, el ítem queda abierto (sin re-ejecutar ni re-escalar) hasta que se decida.
+
+Idempotencia: `worker/ledger.json`, por `work_item_id + last_inbound_at`. Si el proceso se cae después del
+turno, al reiniciar solo reintenta lo que falta (entregar, marcar); nunca vuelve a correr el agente para
+los mismos mensajes, y si se cayó a mitad del envío no reenvía (como máximo una vez) y avisa a una persona.
+Errores de plataforma: backoff exponencial con jitter (5 s → 5 min) y reconexión. Un ítem que falla 3
+veces se escala y se marca, para que no bloquee la cola.
 
 ## Trazas y logs
 

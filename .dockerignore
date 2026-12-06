@@ -1,0 +1,13 @@
+# Never send secrets, runtime state or local builds to the Docker build context.
+.env
+.env.*
+!.env.example
+data/
+dist/
+coverage/
+node_modules/
+.git/
+.github/
+*.log
+test/
+docs/
