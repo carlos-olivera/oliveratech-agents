@@ -7,6 +7,9 @@ import type { LlmRole } from '../config/roles.js';
 export type Channel = string;
 export const CHANNEL_RE = /^[a-z][a-z_]{1,29}$/;
 
+/** Conversation ids double as file names under OT_DATA_DIR (see stores/json-file.ts safeFileName). */
+export const CONVERSATION_ID_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}$/;
+
 /** One tool result observed during the run: the only evidence the output guardrails accept. */
 export interface ToolEvidence {
   tool: string;

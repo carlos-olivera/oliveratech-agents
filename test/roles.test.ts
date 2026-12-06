@@ -1,15 +1,19 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { connectRole } from '../src/mcp/connection.js';
-import { AD_TOOL_NAME_RE, LLM_ROLES, ROLE_TOOLS } from '../src/config/roles.js';
+import { AD_TOOL_NAME_RE, CODE_ONLY_TOOLS, LLM_ROLES, ROLE_TOOLS } from '../src/config/roles.js';
+import { approvalFor } from '../src/approvals/policy.js';
 import { roleAllowListGuardrail } from '../src/guardrails/index.js';
 import { silentLogger } from '../src/observability/logger.js';
 import { SIM_TOKENS, SimulatedPlatform } from '../src/sim/platform.js';
 import { createHarness, SIM_URL, type Harness } from './support/harness.js';
 import { call, offeredTools, say, step } from './support/scripted-model.js';
 
-/** Platform ROLE_TOOLS v0.1, pinned: if the platform changes, this mirror must be updated on purpose. */
+/**
+ * Platform ROLE_TOOLS v0.1 + messaging work queue, pinned: if the platform changes, this mirror must be
+ * updated on purpose.
+ */
 const EXPECTED_COUNTS = {
-  attention: 15,
+  attention: 18,
   sales: 21,
   support: 17,
   marketing: 11,
@@ -43,6 +47,37 @@ describe('per-role tool visibility', () => {
     expect(ROLE_TOOLS.attention).not.toContain('issue_charge');
     expect(ROLE_TOOLS.finance_supervisor).not.toContain('send_message');
     expect(ROLE_TOOLS.qa).not.toContain('send_message');
+  });
+
+  it('attention has the messaging work-queue tools; they never need human approval and are code-only', () => {
+    const queue = ['list_pending_conversations', 'read_conversation', 'mark_conversation_handled'];
+    for (const t of queue) {
+      expect(ROLE_TOOLS.attention).toContain(t);
+      expect(CODE_ONLY_TOOLS).toContain(t);
+      expect(
+        approvalFor('attention', t, { work_item_id: 'wi_1', note: 'descuento prometido' }).required,
+      ).toBe(false);
+      for (const role of LLM_ROLES.filter((r) => r !== 'attention'))
+        expect(ROLE_TOOLS[role]).not.toContain(t);
+    }
+  });
+
+  it('code-only tools are callable by code but never offered to the model', async () => {
+    const sim = new SimulatedPlatform();
+    const conn = await connectRole({
+      role: 'attention',
+      url: SIM_URL,
+      token: SIM_TOKENS.attention,
+      adSpendCapUsd: 0,
+      logger: silentLogger,
+      fetch: sim.fetch,
+    });
+    expect(conn.tools.map((t) => t.name).sort()).toEqual(
+      ROLE_TOOLS.attention.filter((t) => !CODE_ONLY_TOOLS.includes(t)).sort(),
+    );
+    const out = await conn.call('list_pending_conversations', { limit: 5 });
+    expect(JSON.stringify(out)).toContain('channel_enabled');
+    await conn.close();
   });
 
   for (const strictRoles of [true, false]) {
@@ -132,7 +167,11 @@ describe('what the model is offered', () => {
     expect(r.status).toBe('completed');
     const attentionOffer = offeredTools(h.models.attention.requests[0]!);
     expect(attentionOffer).toEqual(
-      [...ROLE_TOOLS.attention, 'transfer_to_sales', 'transfer_to_support'].sort(),
+      [
+        ...ROLE_TOOLS.attention.filter((t) => !CODE_ONLY_TOOLS.includes(t)),
+        'transfer_to_sales',
+        'transfer_to_support',
+      ].sort(),
     );
     const salesOffer = offeredTools(h.models.sales.requests[0]!);
     expect(salesOffer).toEqual([...ROLE_TOOLS.sales, 'transfer_to_support'].sort());

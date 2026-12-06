@@ -51,6 +51,8 @@ export interface TurnResult {
   approvalId?: string;
   /** Guardrail or budget detail for operators (no customer data). */
   detail?: string;
+  /** True when an agent already called send_message during this turn (channel bridges must not resend). */
+  messageSent?: boolean;
 }
 
 export interface OrchestratorDeps {
@@ -169,6 +171,18 @@ export class Orchestrator {
     }
   }
 
+  /** Deterministic tool call by CODE through a role's own connection (never chosen by a model). */
+  async callTool(role: LlmRole, tool: string, args: Record<string, unknown>): Promise<unknown> {
+    const conn = this.d.connections[role];
+    if (!conn) throw new Error(`No platform connection for role ${role}`);
+    return conn.call(tool, args);
+  }
+
+  /** Status of a pending approval (null if unknown), e.g. to know when a paused conversation was decided. */
+  async approvalStatus(id: string): Promise<PendingApproval['status'] | null> {
+    return (await this.d.approvals.get(id))?.status ?? null;
+  }
+
   // ------------------------------------------------------------------ customer path
 
   async runTurn(input: {
@@ -180,7 +194,11 @@ export class Orchestrator {
   }): Promise<TurnResult> {
     const ctx = newConversationContext(input);
     const log = this.d.logger;
-    log.info('turn received', { conversationId: ctx.conversationId, channel: ctx.channel, text: input.text });
+    log.info('turn received', {
+      conversationId: ctx.conversationId,
+      channel: ctx.channel,
+      chars: input.text.length,
+    });
 
     if (!this.d.config.agentsEnabled) {
       await this.escalate('kill_switch_active: conversation needs a human', null, ctx);
@@ -357,9 +375,18 @@ export class Orchestrator {
       };
     }
     const reply = String(result.finalOutput ?? '');
-    this.d.logger.info('turn completed', { conversationId: ctx.conversationId, agent: lastAgent, reply });
+    this.d.logger.info('turn completed', {
+      conversationId: ctx.conversationId,
+      agent: lastAgent,
+      replyChars: reply.length,
+    });
     return {
-      result: { status: 'completed', reply, agent: lastAgent },
+      result: {
+        status: 'completed',
+        reply,
+        agent: lastAgent,
+        messageSent: ctx.evidence.some((e) => e.tool === 'send_message'),
+      },
       save: { history: result.history, lastAgent },
     };
   }
