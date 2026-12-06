@@ -30,7 +30,7 @@ Un solo proceso, `node dist/cli/worker.js` (`pnpm start`; en desarrollo `pnpm wo
 ## Imagen
 
 `Dockerfile` multi-etapa: compila con todas las dependencias y la imagen final solo lleva las de
-producción y `dist/` (sin `tsx` ni herramientas de desarrollo), corre como el usuario `node` (no root),
+producción y `dist/` (sin `tsx` ni herramientas de desarrollo), arranca un instante como root solo para dejar `/data` en manos del usuario `node` (los volúmenes de Railway se montan como root) y luego baja privilegios con `setpriv`: el worker corre como `node` (no root),
 con `OT_DATA_DIR=/data` y `EXPOSE 8080`. `.dockerignore` deja fuera `.env*`, `data/`, `.git` y
 `node_modules`.
 
@@ -46,8 +46,9 @@ docker run --rm -p 8080:8080 -v "$PWD/data:/data" --env-file .env oliveratech-ag
    hasta 5 reintentos y `numReplicas: 1`.
 2. **Volumen:** adjunta un volumen al servicio montado en `/data`. Ahí viven conversaciones, aprobaciones
    pendientes, consumo diario, informes y el registro de idempotencia del worker. Si el worker no puede
-   escribir en el volumen, sale al arrancar con `OT_DATA_DIR is not writable…`: revisa los permisos del
-   montaje según la documentación de volúmenes de Railway (la imagen corre como usuario no root).
+   escribir en el volumen, sale al arrancar con `OT_DATA_DIR is not writable…`. La imagen ya lo resuelve: su
+   entrypoint (`docker/entrypoint.sh`) hace `chown` de `OT_DATA_DIR` y baja a `node`. No pongas `RAILWAY_RUN_UID` ni
+   un `USER` fijo en el `Dockerfile`, o el entrypoint no podrá corregir los permisos.
 3. **Variables** (solo marcadores; los valores reales van en Railway, nunca en git):
 
    | Variable                                                                                 | Valor                                                                                                                        |
