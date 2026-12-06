@@ -1,0 +1,331 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { z } from 'zod';
+import { LLM_ROLES, ROLE_TOOLS, type LlmRole } from '../config/roles.js';
+
+/**
+ * SIMULATED oliveratech-platform MCP server, for local runs and tests. It speaks the same protocol
+ * (Streamable HTTP, stateless, JSON responses, bearer token per agent) and the same tool names, with
+ * fake in-memory data. It does NOT implement the real business logic: no real pricing, payments,
+ * provisioning or ledger. Amounts below are invented sample values.
+ */
+
+export const SIM_TOKENS: Readonly<Record<LlmRole, string>> = Object.fromEntries(
+  LLM_ROLES.map((r) => [r, `sim-token-${r.replace(/_/g, '-')}-000000000000`]),
+) as Record<LlmRole, string>;
+
+export interface SimCall {
+  role: LlmRole;
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+export interface SimOptions {
+  /** true (default) = platform behaviour: each token only lists its role's tools. false = misconfigured server that lists every tool to everyone (to test the client-side filter). */
+  strictRoles?: boolean;
+  tokens?: Readonly<Record<LlmRole, string>>;
+}
+
+interface SimOrder {
+  order_id: string;
+  lead_id: string;
+  state: string;
+  paid: boolean;
+  active: boolean;
+  quote_id: string;
+}
+
+const SAMPLE_UNIT_MINOR = 12345; // "Bs 123,45": invented sample value
+const display = (minor: number) =>
+  `Bs ${Math.floor(minor / 100).toLocaleString('es-BO')},${String(minor % 100).padStart(2, '0')}`;
+
+const ALL_TOOLS = [...new Set(Object.values(ROLE_TOOLS).flat())].sort();
+
+const loose = z.object({}).passthrough();
+const SHAPES: Record<string, z.ZodRawShape> = {
+  get_lead: { lead_id: z.string() },
+  upsert_lead: { lead_id: z.string().optional(), channel: z.string(), display_name: z.string().optional() },
+  search_knowledge: { query: z.string(), locale: z.string().optional() },
+  get_policy: { policy_key: z.string(), as_of: z.string().optional() },
+  get_prices: { product_type: z.string(), sku: z.string().optional(), quantity: z.number().int().optional() },
+  check_eligibility: { product_type: z.string(), facts: z.record(z.string(), z.unknown()) },
+  create_quote: {
+    lead_id: z.string(),
+    product_type: z.string(),
+    sku: z.string(),
+    quantity: z.number().int(),
+    facts: z.record(z.string(), z.unknown()).optional(),
+  },
+  get_quote: { quote_id: z.string() },
+  issue_charge: { quote_id: z.string() },
+  get_order_status: { order_id: z.string(), poll_provider: z.boolean().optional() },
+  get_order: { order_id: z.string() },
+  open_case: {
+    lead_id: z.string(),
+    order_id: z.string().optional(),
+    category: z.string(),
+    summary: z.string(),
+  },
+  update_case: { case_id: z.string(), case_status: z.string().optional(), note: z.string().optional() },
+  escalate_to_human: {
+    reason: z.string(),
+    lead_id: z.string().optional(),
+    order_id: z.string().optional(),
+    case_id: z.string().optional(),
+  },
+  send_message: {
+    lead_id: z.string(),
+    thread_id: z.string().optional(),
+    kind: z.enum(['reply', 'transactional', 'marketing', 'first_contact']),
+    template_id: z.string().optional(),
+    order_id: z.string().optional(),
+    body: z.string().optional(),
+    declares_new_condition: z.boolean().optional(),
+  },
+  get_funnel_stats: { days: z.number().int().optional() },
+  get_conversation_stats: { days: z.number().int().optional() },
+  list_unanswered_questions: { limit: z.number().int().optional() },
+  list_abandoned_quotes: { days: z.number().int().optional() },
+  get_ledger_summary: { from: z.string().optional(), to: z.string().optional() },
+};
+
+export class SimulatedPlatform {
+  readonly calls: SimCall[] = [];
+  readonly outbox: Array<{ message_id: string; band: string; kind: string; role: LlmRole }> = [];
+  readonly boardTasks: Array<{ task_id: string; reason: string; role: LlmRole }> = [];
+  readonly orders = new Map<string, SimOrder>([
+    [
+      'ord_demo-pending',
+      {
+        order_id: 'ord_demo-pending',
+        lead_id: 'lead_demo-1',
+        state: 'charge_issued',
+        paid: false,
+        active: false,
+        quote_id: 'quo_demo-1',
+      },
+    ],
+    [
+      'ord_demo-active',
+      {
+        order_id: 'ord_demo-active',
+        lead_id: 'lead_demo-2',
+        state: 'active',
+        paid: true,
+        active: true,
+        quote_id: 'quo_demo-2',
+      },
+    ],
+  ]);
+  private readonly roleByToken: Map<string, LlmRole>;
+  private seq = 0;
+
+  constructor(private readonly opts: SimOptions = {}) {
+    const tokens = opts.tokens ?? SIM_TOKENS;
+    this.roleByToken = new Map(Object.entries(tokens).map(([r, t]) => [t, r as LlmRole]));
+  }
+
+  private id(prefix: string) {
+    return `${prefix}_sim-${++this.seq}`;
+  }
+
+  private handle(role: LlmRole, tool: string, a: Record<string, unknown>): unknown {
+    const str = (k: string) => (typeof a[k] === 'string' ? (a[k] as string) : '');
+    switch (tool) {
+      case 'get_lead':
+        return {
+          lead_id: str('lead_id'),
+          stage: 'contacted',
+          locale: 'es',
+          consents: { marketing: false, transactional: true },
+          orders: [],
+        };
+      case 'upsert_lead':
+        return { lead_id: str('lead_id') || this.id('lead'), created: !a.lead_id, stage: 'new' };
+      case 'search_knowledge':
+        return {
+          confirmed: true,
+          confidence: 0.9,
+          fragments: [
+            {
+              doc_id: 'faq-compra',
+              version: 1,
+              text: 'La compra se hace con cotización, aceptación de condiciones y pago por QR (dato simulado).',
+            },
+          ],
+          use_tools_for: [],
+        };
+      case 'get_policy':
+        return {
+          confirmed: true,
+          policy_key: str('policy_key'),
+          version: 1,
+          text: 'Política simulada: la cotización vence en 24 horas.',
+        };
+      case 'get_prices':
+        return {
+          product_type: str('product_type'),
+          indicative: true,
+          items: [
+            {
+              sku: 'demo-starter',
+              unit_amount_minor: SAMPLE_UNIT_MINOR,
+              currency: 'BOB',
+              display: display(SAMPLE_UNIT_MINOR),
+              per: 'usuario/mes',
+            },
+          ],
+          note: 'Precios simulados. Solo la cotización es vinculante.',
+        };
+      case 'check_eligibility':
+        return { eligible: true, reasons: [] };
+      case 'create_quote': {
+        const qty = typeof a.quantity === 'number' ? a.quantity : 1;
+        const amount = SAMPLE_UNIT_MINOR * qty;
+        const order = this.id('ord');
+        const quote = this.id('quo');
+        this.orders.set(order, {
+          order_id: order,
+          lead_id: str('lead_id'),
+          state: 'quoted',
+          paid: false,
+          active: false,
+          quote_id: quote,
+        });
+        return {
+          order_id: order,
+          order_state: 'quoted',
+          quote: {
+            quote_id: quote,
+            amount_minor: amount,
+            currency: 'BOB',
+            display: display(amount),
+            valid_until: '2026-12-31T23:59:00Z',
+            policies_to_disclose: [],
+          },
+        };
+      }
+      case 'get_quote':
+        return {
+          quote_id: str('quote_id'),
+          amount_minor: SAMPLE_UNIT_MINOR,
+          currency: 'BOB',
+          display: display(SAMPLE_UNIT_MINOR),
+          expired: false,
+        };
+      case 'issue_charge':
+        return {
+          status: 'charge_issued',
+          charge: {
+            status: 'qr_issued',
+            display: display(SAMPLE_UNIT_MINOR),
+            qr_page_url: 'https://qr.example.invalid/sim',
+          },
+        };
+      case 'get_order_status':
+      case 'get_order': {
+        const o = this.orders.get(str('order_id'));
+        if (!o) throw new Error('Order not found');
+        return {
+          order_id: o.order_id,
+          state: o.state,
+          paid: o.paid,
+          active: o.active,
+          quote: { quote_id: o.quote_id, display: display(SAMPLE_UNIT_MINOR) },
+        };
+      }
+      case 'open_case':
+        return {
+          case_id: this.id('case'),
+          status: 'open',
+          escalated: ['billing', 'refund_request', 'legal'].includes(str('category')),
+        };
+      case 'update_case':
+        return { case_id: str('case_id'), status: str('case_status') || 'open' };
+      case 'escalate_to_human': {
+        const t = { task_id: this.id('task'), reason: str('reason'), role };
+        this.boardTasks.push(t);
+        return { task_id: t.task_id, status: 'open' };
+      }
+      case 'send_message': {
+        const kind = str('kind');
+        const auto = (kind === 'reply' && !!a.thread_id) || (kind === 'transactional' && !!a.template_id);
+        const band = auto && a.declares_new_condition !== true ? 'auto' : 'draft_for_approval';
+        const m = { message_id: this.id('msg'), band, kind, role };
+        this.outbox.push(m);
+        return { messageId: m.message_id, band, status: band === 'auto' ? 'approved' : 'pending_approval' };
+      }
+      case 'get_funnel_stats':
+        return { days: a.days ?? 7, leads: 12, quotes: 5, paid: 2, active: 2, simulated: true };
+      case 'get_conversation_stats':
+        return { days: a.days ?? 7, total: 20, resolved: 15, escalated: 3, simulated: true };
+      case 'list_unanswered_questions':
+        return {
+          count: 1,
+          items: [{ question: '¿Puedo migrar mi correo actual? (simulado)', occurrences: 3 }],
+        };
+      case 'list_abandoned_quotes':
+        return { count: 0, items: [] };
+      case 'list_board_tasks':
+        return this.boardTasks.map((t) => ({ task_id: t.task_id, kind: 'escalation', reason: t.reason }));
+      case 'get_ledger_summary':
+        return { totals: [], simulated: true };
+      case 'get_settlement_info':
+        return { latest: null, simulated: true };
+      default:
+        return { ok: true, simulated: true };
+    }
+  }
+
+  private buildServer(role: LlmRole): McpServer {
+    const server = new McpServer({ name: 'oliveratech-platform-sim', version: '0.1.0' });
+    const names = this.opts.strictRoles === false ? ALL_TOOLS : ROLE_TOOLS[role];
+    for (const name of names) {
+      const shape = SHAPES[name];
+      server.registerTool(
+        name,
+        { description: `[simulado] ${name}`, inputSchema: shape ? z.object(shape).passthrough() : loose },
+        async (args: unknown) => {
+          const a = (args ?? {}) as Record<string, unknown>;
+          this.calls.push({ role, tool: name, args: a });
+          let result: { ok: true; data: unknown } | { ok: false; error: { code: string; message: string } };
+          try {
+            result = { ok: true, data: this.handle(role, name, a) };
+          } catch (e) {
+            result = { ok: false, error: { code: 'not_found', message: (e as Error).message } };
+          }
+          return {
+            content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+            structuredContent: result as unknown as Record<string, unknown>,
+            isError: !result.ok,
+          };
+        },
+      );
+    }
+    return server;
+  }
+
+  /** Web-standard request handler (POST /mcp). Used in-process by tests and by the local HTTP server. */
+  async handleRequest(req: Request): Promise<Response> {
+    const m = /^Bearer (\S+)$/.exec(req.headers.get('authorization') ?? '');
+    const role = m ? this.roleByToken.get(m[1]!) : undefined;
+    if (!role) return new Response(JSON.stringify({ error: 'unauthenticated' }), { status: 401 });
+    if (req.method !== 'POST')
+      return new Response(JSON.stringify({ error: 'method_not_allowed' }), { status: 405 });
+    const server = this.buildServer(role);
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    await server.connect(transport);
+    try {
+      return await transport.handleRequest(req);
+    } finally {
+      void server.close();
+    }
+  }
+
+  /** fetch-compatible function routing MCP client requests to this in-process server (no network). */
+  readonly fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+    this.handleRequest(new Request(input, init));
+}
