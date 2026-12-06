@@ -2,7 +2,7 @@ import type { LlmRole } from '../config/roles.js';
 
 /**
  * Scheduled supervisory jobs. They read metric tools and write a digest; they are never in the
- * customer path. Run them from any scheduler (cron, a platform cron service…) with `pnpm jobs run-due`.
+ * customer path. The worker runs them when due; or run `pnpm jobs run-due` from any scheduler (cron…).
  */
 export interface JobDefinition {
   name: string;

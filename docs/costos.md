@@ -7,6 +7,8 @@
 > (knowledge base, prices, prompt caching), per-agent budgets with a hard cut, no paid ads in the first
 > milestone. Public list prices below were checked on 2026-12-05 at the linked sources; re-check before
 > relying on them. Example: one sales conversation ≈ USD 0.014 with the default models (assumed token counts).
+> Default model budget: USD 0.05 per run and USD 0.25 per day per agent, so 7 agents × USD 0.25 = at most
+> ≈ USD 52.5 per month of model spend if every agent hit its daily cap every day.
 
 Precios **públicos de lista**, consultados el **5 de diciembre de 2026** en las fuentes enlazadas. Cambian:
 verifica el precio vigente antes de decidir. No se publican aquí montos internos (presupuesto, saldos ni costos de proveedores).
@@ -87,6 +89,20 @@ contexto variable al final) se pagan casi una sola vez.
 | Tokens por ejecución y agente |      60.000 | `OT_BUDGET_RUN_MAX_TOKENS` / `OT_BUDGET_<ROL>_RUN_MAX_TOKENS` |
 | USD por ejecución y agente    |        0,05 | `OT_BUDGET_RUN_MAX_USD` / `OT_BUDGET_<ROL>_RUN_MAX_USD`       |
 | Tokens por día y agente       |   2.000.000 | `OT_BUDGET_DAY_MAX_TOKENS` / `OT_BUDGET_<ROL>_DAY_MAX_TOKENS` |
-| USD por día y agente          |        1,00 | `OT_BUDGET_DAY_MAX_USD` / `OT_BUDGET_<ROL>_DAY_MAX_USD`       |
+| USD por día y agente          |        0,25 | `OT_BUDGET_DAY_MAX_USD` / `OT_BUDGET_<ROL>_DAY_MAX_USD`       |
+
+Con estos valores, el gasto en modelos tiene un **techo**: 7 agentes × USD 0,25 por día = USD 1,75 por día,
+es decir **como máximo ≈ USD 52,5 al mes** (30 días) si todos los agentes llegaran a su tope todos los días.
+El uso normal debería quedar muy por debajo (ver el ejemplo por conversación). Al llegar al tope, el agente
+se corta y la conversación pasa a una persona. El tope de pauta pagada sigue en 0 (`OT_AD_SPEND_CAP_USD`).
 
 Ajústalos a tu volumen y a tu tope mensual. El consumo diario por rol queda en `data/usage/`.
+
+## Worker en Railway
+
+El worker (`node dist/cli/worker.js`) es un proceso Node liviano: pasa casi todo el tiempo esperando la
+siguiente consulta a la cola. Para estimar su costo usa los precios por segundo de Railway de la tabla de
+arriba con **tus mediciones**. Como **supuesto de orden de magnitud, a medir**: un worker en reposo usa del
+orden de 0,1 vCPU y 150–250 MB de RAM, más un volumen de 1 GB para `/data`. Multiplica cada recurso por su
+precio por segundo y por los segundos del mes, y compara con el uso incluido del plan; luego verifica el
+consumo real en el panel de métricas del servicio. Ver [deployment.md](deployment.md).

@@ -64,7 +64,9 @@ stateDiagram-v2
    nuevo pendiente.
 
 El almacén está detrás de la interfaz `ApprovalStore` (archivo y memoria incluidos); en producción con
-varias instancias conviene una base de datos.
+varias instancias conviene una base de datos. Con el worker desplegado, el CLI se corre dentro del mismo
+servicio (los archivos viven en su volumen): ver [deployment.md](deployment.md). Mientras la aprobación
+está pendiente, el worker deja abierto el ítem de la cola; cuando se decide, lo marca como atendido.
 
 ## Siempre necesita una persona
 
@@ -77,7 +79,10 @@ varias instancias conviene una base de datos.
 ## Kill switch y cortes
 
 - **Kill switch:** `OT_AGENTS_ENABLED=false` → ningún agente corre; cada mensaje recibe un texto de
-  traspaso y se escala a una persona. Las tareas programadas no se ejecutan.
+  traspaso y se escala a una persona. Las tareas programadas no se ejecutan. El **worker** lo lee al
+  arrancar (reinicia el servicio para cambiarlo) y, apagado, no llama al modelo, no corre turnos ni marca
+  nada: solo registra cada 10 minutos cuántas conversaciones esperan, y las personas las atienden en la
+  plataforma.
 - **Presupuesto por agente** (tokens y USD, por ejecución y por día): al superarlo, el modelo envuelto
   descarta la respuesta, la ejecución se detiene, se escala (`budget_cut:<rol>:<alcance>`) y se registra
   en el log. Ver [costos.md](costos.md).

@@ -13,7 +13,7 @@ import {
   recordEvidenceAndScreen,
   roleAllowListGuardrail,
 } from '../guardrails/index.js';
-import { ROLE_TOOLS, type LlmRole } from '../config/roles.js';
+import { CODE_ONLY_TOOLS, ROLE_TOOLS, type LlmRole } from '../config/roles.js';
 import type { Logger } from '../observability/logger.js';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -33,8 +33,12 @@ export interface RoleConnectionOptions {
 export interface RoleConnection {
   role: LlmRole;
   server: MCPServer;
-  /** MCP tools converted to SDK function tools, filtered to the role and wired to the approval policy. */
+  /**
+   * MCP tools converted to SDK function tools, filtered to the role and wired to the approval policy.
+   * Excludes CODE_ONLY_TOOLS: those are reachable through `call` only.
+   */
   tools: Tool<unknown>[];
+  /** Every allowed tool the platform listed for this role (model tools + code-only tools). */
   toolNames: string[];
   /** Direct deterministic call (used by code, e.g. budget-cut escalations; never by an LLM). */
   call(tool: string, args: Record<string, unknown>): Promise<unknown>;
@@ -77,11 +81,12 @@ export async function connectRole(o: RoleConnectionOptions): Promise<RoleConnect
     });
   }
 
-  const tools = (await getAllMcpTools({
+  const all = (await getAllMcpTools({
     mcpServers: [server],
     convertSchemasToStrict: false,
   })) as FunctionTool[];
-  for (const t of tools) {
+  const tools = all.filter((t) => !CODE_ONLY_TOOLS.includes(t.name));
+  for (const t of all) {
     if (!allowed.includes(t.name)) throw new Error(`Tool ${t.name} escaped the allow-list for ${o.role}`);
     // Dynamic human-in-the-loop policy per call (see approvals/policy.ts).
     t.needsApproval = async (_ctx, input) =>
@@ -92,7 +97,7 @@ export async function connectRole(o: RoleConnectionOptions): Promise<RoleConnect
     role: o.role,
     server,
     tools,
-    toolNames: tools.map((t) => t.name).sort(),
+    toolNames: all.map((t) => t.name).sort(),
     call: async (tool, args) => {
       if (!allowed.includes(tool)) throw new Error(`Tool ${tool} not allowed for ${o.role}`);
       return server.callTool(tool, args);

@@ -5,7 +5,8 @@
 > `sales` and `support` hand off to each other; any agent escalates to a human with `escalate_to_human`.
 > Supervisory agents (`ceo`, `finance_supervisor`, `marketing`, `qa`) run alone in scheduled jobs and
 > mostly read metrics. No agent can mark payments, activate services, change prices, refund or write
-> the ledger: those tools do not exist. Prompts are in Spanish (`src/agents/prompts.ts`).
+> the ledger: those tools do not exist. Prompts are in Spanish (`src/agents/prompts.ts`). `attention` also
+> holds the messaging work-queue tools, which only the worker's code calls (never offered to the model).
 
 Las instrucciones completas están en [`src/agents/prompts.ts`](../src/agents/prompts.ts). Las de
 `attention`, `sales` y `support` adaptan las plantillas públicas de
@@ -48,7 +49,13 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
 - **Herramientas:** `get_lead`, `search_knowledge`, `get_policy`, `get_prices`, `get_order_status`,
   `upsert_lead`, `record_consent`, `log_interaction`, `schedule_follow_up`, `check_eligibility`,
   `open_case`, `escalate_to_human`, `send_message`, `record_conversation_outcome`,
-  `report_unanswered_question`.
+  `report_unanswered_question` y las de la cola de mensajería `list_pending_conversations`,
+  `read_conversation`, `mark_conversation_handled` (18 en total).
+- **Cola de mensajería (solo código):** esas tres herramientas (permisos `conversation:read` /
+  `conversation:write` en la plataforma) las llama el **worker** con la identidad de `attention`, nunca el
+  modelo: no se le ofrecen (`CODE_ONLY_TOOLS`) y no requieren aprobación humana. El worker lee la cola,
+  arma el texto del cliente, corre el turno, entrega la respuesta y marca el ítem como atendido. Ver
+  [deployment.md](deployment.md).
 - **Nunca:** cotiza, cobra ni confirma pagos (no tiene esas herramientas).
 - **Handoffs:** → `sales`, → `support`. **Modelo:** barato (`gpt-5.4-nano`).
 

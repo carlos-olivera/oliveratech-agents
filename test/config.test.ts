@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, DEFAULT_MODELS, loadConfig } from '../src/config/env.js';
+import {
+  ConfigError,
+  DEFAULT_BUDGET,
+  DEFAULT_MODELS,
+  DEFAULT_WORKER,
+  isAllowedMcpUrl,
+  loadConfig,
+} from '../src/config/env.js';
 import { configureTracing } from '../src/bootstrap.js';
 import { simEnv } from './support/harness.js';
 
@@ -70,5 +77,95 @@ describe('config validation', () => {
     expect(configureTracing({ tracingEnabled: false, openaiApiKey: 'placeholder-not-a-real-key-000' })).toBe(
       false,
     );
+  });
+
+  it('budget defaults: USD 0.05 per run, USD 0.25 per day per role, ad cap 0', () => {
+    expect(DEFAULT_BUDGET).toEqual({
+      runMaxTokens: 60_000,
+      runMaxUsd: 0.05,
+      dayMaxTokens: 2_000_000,
+      dayMaxUsd: 0.25,
+    });
+    const c = loadConfig(simEnv());
+    for (const b of Object.values(c.budgets)) {
+      expect(b.dayMaxUsd).toBe(0.25);
+      expect(b.runMaxUsd).toBeLessThanOrEqual(b.dayMaxUsd);
+    }
+    expect(c.adSpendCapUsd).toBe(0);
+    // Per-run must not exceed per-day, also against the new lower default.
+    fails(simEnv({ OT_BUDGET_SALES_RUN_MAX_USD: '0.3' }), /OT_BUDGET_SALES_\*/);
+  });
+
+  it('MCP URL matrix: https anywhere, http only for loopback or <service>.railway.internal', () => {
+    const ok = [
+      'https://platform.example.com/mcp',
+      'http://localhost:8787/mcp',
+      'http://127.0.0.1:8787/mcp',
+      'http://[::1]:8787/mcp',
+      'http://platform.railway.internal:8080/mcp',
+      'http://my-platform.railway.internal/mcp',
+    ];
+    const bad = [
+      'http://example.com/mcp',
+      'http://evilrailway.internal/mcp',
+      'http://railway.internal/mcp',
+      'http://x.railway.internal.evil.com/mcp',
+      'http://platform.railway.internal@evil.com/mcp',
+      'ftp://platform.railway.internal/mcp',
+    ];
+    for (const u of ok) expect(isAllowedMcpUrl(u), u).toBe(true);
+    for (const u of bad) expect(isAllowedMcpUrl(u), u).toBe(false);
+    for (const u of ok) expect(loadConfig(simEnv({ OT_PLATFORM_MCP_URL: u })).platformMcpUrl).toBe(u);
+    for (const u of ['http://example.com/mcp', 'http://evilrailway.internal/mcp']) {
+      fails(simEnv({ OT_PLATFORM_MCP_URL: u }), /OT_PLATFORM_MCP_URL: must be https/);
+    }
+    for (const u of [
+      'http://user:pw@platform.railway.internal:8080/mcp',
+      'http://platform.railway.internal:8080/mcp?token=abc',
+      'https://user:pw@platform.example.com/mcp',
+    ]) {
+      try {
+        loadConfig(simEnv({ OT_PLATFORM_MCP_URL: u }));
+        throw new Error('expected ConfigError');
+      } catch (e) {
+        expect((e as Error).message).toMatch(/credentials or a query string/);
+        expect((e as Error).message).not.toContain('pw');
+        expect((e as Error).message).not.toContain('abc');
+      }
+    }
+  });
+
+  it('worker variables: defaults, overrides and bounds', () => {
+    expect(loadConfig(simEnv()).worker).toEqual(DEFAULT_WORKER);
+    expect(DEFAULT_WORKER).toEqual({
+      pollSeconds: 10,
+      idlePollSeconds: 30,
+      maxItemsPerCycle: 10,
+      jobsCheckMinutes: 15,
+      port: 8080,
+    });
+    const c = loadConfig(
+      simEnv({
+        OT_WORKER_POLL_SECONDS: '5',
+        OT_WORKER_IDLE_POLL_SECONDS: '60',
+        OT_WORKER_MAX_ITEMS_PER_CYCLE: '3',
+        OT_WORKER_JOBS_CHECK_MINUTES: '0',
+        PORT: '3000',
+      }),
+    );
+    expect(c.worker).toEqual({
+      pollSeconds: 5,
+      idlePollSeconds: 60,
+      maxItemsPerCycle: 3,
+      jobsCheckMinutes: 0,
+      port: 3000,
+    });
+    fails(simEnv({ OT_WORKER_POLL_SECONDS: '1' }), /OT_WORKER_POLL_SECONDS/);
+    fails(simEnv({ OT_WORKER_POLL_SECONDS: '301' }), /OT_WORKER_POLL_SECONDS/);
+    fails(simEnv({ OT_WORKER_POLL_SECONDS: 'ten' }), /OT_WORKER_POLL_SECONDS/);
+    fails(simEnv({ OT_WORKER_IDLE_POLL_SECONDS: '1' }), /OT_WORKER_IDLE_POLL_SECONDS/);
+    fails(simEnv({ OT_WORKER_MAX_ITEMS_PER_CYCLE: '0' }), /OT_WORKER_MAX_ITEMS_PER_CYCLE/);
+    fails(simEnv({ OT_WORKER_JOBS_CHECK_MINUTES: '-1' }), /OT_WORKER_JOBS_CHECK_MINUTES/);
+    fails(simEnv({ PORT: '70000' }), /PORT/);
   });
 });

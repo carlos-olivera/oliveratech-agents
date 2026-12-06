@@ -1,7 +1,8 @@
 /**
  * Client-side mirror of the platform's per-role tool allow-list (oliveratech-platform
- * `src/mcp/roles.ts`, v0.1). Defense in depth: the platform remains the authority (it only lists and
- * executes the tools of the role bound to each bearer token); this copy makes sure an agent never even
+ * `src/mcp/roles.ts`, v0.1 plus the messaging work queue tools). Defense in depth: the platform remains
+ * the authority (it only lists and executes the tools of the role bound to each bearer token); this
+ * copy makes sure an agent never even
  * sees a tool outside its role if the server were misconfigured or a token were swapped.
  *
  * Keep it in sync with the platform. A test pins the exact lists.
@@ -54,6 +55,11 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'send_message',
     'record_conversation_outcome',
     'report_unanswered_question',
+    // Messaging work queue (conversation:read / conversation:write). Called by the worker's CODE
+    // (RoleConnection.call), not something the model has to do.
+    'list_pending_conversations',
+    'read_conversation',
+    'mark_conversation_handled',
   ],
   sales: [
     ...CUSTOMER_FACING_READ,
@@ -138,6 +144,17 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'get_conversation_stats',
   ],
 };
+
+/**
+ * Allowed for the role but called only by CODE (the worker, through `RoleConnection.call`): never
+ * offered to the model. Raw queue payloads (customer messages, ids) stay out of the prompt, and only the
+ * worker decides when a work item is handled (after the reply was delivered).
+ */
+export const CODE_ONLY_TOOLS: readonly string[] = [
+  'list_pending_conversations',
+  'read_conversation',
+  'mark_conversation_handled',
+];
 
 export function isToolAllowedForRole(role: LlmRole, tool: string): boolean {
   return ROLE_TOOLS[role].includes(tool);

@@ -9,7 +9,9 @@
 > `RunState`) for risky messages, output guardrails against invented prices/deadlines and false
 > "paid/active" claims, per-agent budgets with a hard cut, and privacy-preserving logs and traces. Money,
 > charging, activation and ledger entries happen **only in platform code**; agents can only _request_.
-> Tests run fully offline (simulated MCP server + scripted model). MIT licensed.
+> A long-running worker consumes the platform's messaging work queue and runs scheduled jobs; it ships
+> with a Dockerfile and Railway config ([docs/deployment.md](docs/deployment.md)). Tests run fully offline
+> (simulated MCP server + scripted model). MIT licensed.
 
 Núcleo agéntico de **Olivera Tech**: un negocio pequeño (licencias de Google Workspace para clientes en
 Bolivia, con precios en Bs) **operado 100% por agentes de IA, orquestados y supervisados por Carlos Olivera
@@ -72,7 +74,8 @@ flowchart LR
 Detalle en [docs/arquitectura.md](docs/arquitectura.md). Agentes, herramientas y handoffs en
 [docs/agentes.md](docs/agentes.md). Supervisión humana en
 [docs/supervision-humana.md](docs/supervision-humana.md). Costos en [docs/costos.md](docs/costos.md).
-Lecciones para quien construya algo parecido en [docs/lecciones.md](docs/lecciones.md).
+Lecciones para quien construya algo parecido en [docs/lecciones.md](docs/lecciones.md). Despliegue del
+worker (Docker, Railway) en [docs/deployment.md](docs/deployment.md).
 
 ## Correrlo localmente
 
@@ -106,9 +109,11 @@ tokens: sirve para ver que el filtro del cliente igual deja a cada agente solo c
    `docs/deployment.md`) y crea **una identidad por rol** (`pnpm board create-agent <nombre> <rol>`).
 2. En `.env`: `OT_PLATFORM_MCP_URL=https://<tu-plataforma>/mcp`, un `OT_MCP_TOKEN_<ROL>` distinto por
    agente y `OPENAI_API_KEY`. Guarda los secretos en tu gestor de secretos, nunca en git.
-3. Conecta tu canal al orquestador (el CLI `pnpm chat` procesa un turno; un puente de canal real llama a
-   `Orchestrator.runTurn` con los ids que verificó el `channel_gateway`).
-4. Programa `pnpm jobs run-due` (p. ej. cada hora con cron) para los agentes de supervisión.
+3. Corre el **worker** (`pnpm worker`; en producción `pnpm build && pnpm start`): consume la cola de
+   mensajería de la plataforma, corre un turno por conversación pendiente, entrega la respuesta y marca el
+   ítem como atendido. También corre las tareas de supervisión vencidas y expone `GET /healthz`. Empieza
+   con `OT_AGENTS_ENABLED=false`. Guía completa en [docs/deployment.md](docs/deployment.md).
+4. Alternativa para las tareas: `OT_WORKER_JOBS_CHECK_MINUTES=0` y `pnpm jobs run-due` desde cron.
 
 ## Qué es real y qué es simulado
 
@@ -118,7 +123,8 @@ tokens: sirve para ver que el filtro del cliente igual deja a cada agente solo c
 | Conexión MCP por agente con su token y allow-list                                           | Real; probado contra el simulador                                                      |
 | Servidor MCP de la plataforma, CRM, camino del dinero                                       | Real en [oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform) |
 | `src/sim/` (servidor simulado) y `test/support/` (modelo con guion)                         | Simulados, solo para desarrollo y tests                                                |
-| Puente de canales (chat/voz web, mensajería)                                                | En la plataforma; aquí solo el CLI de un turno                                         |
+| Puente de canales (chat/voz web, mensajería)                                                | En la plataforma; aquí el CLI de un turno                                              |
+| Worker de la cola de mensajería, tareas programadas, `/healthz`, Docker y Railway           | Real (este repo); probado contra el simulador                                          |
 
 ## Estructura
 
@@ -131,8 +137,10 @@ src/
   guardrails/    detectores y guardrails del SDK (entrada, salida, herramientas)
   mcp/           conexión MCP por rol
   observability/ logger JSON con redacción
+  jobs/          tareas de supervisión y su ejecutor (CLI y worker)
   sim/           plataforma simulada (datos falsos)
-  cli/           chat, jobs, approvals, sim-server
+  worker/        worker de larga duración: cola de mensajería, idempotencia, backoff, salud
+  cli/           chat, jobs, approvals, worker, sim-server
   orchestrator.ts, bootstrap.ts
 test/            suite offline (vitest)
 docs/            documentación pública
