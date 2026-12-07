@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config/env.js';
 import type { LlmRole } from '../config/roles.js';
+import type { MarketingRuntime } from '../marketing/runtime.js';
 import type { Logger } from '../observability/logger.js';
 import { redactText } from '../observability/redact.js';
 import type { CodeJobTools, TurnResult } from '../orchestrator.js';
@@ -48,7 +49,7 @@ export interface JobRunReport {
 export async function runJobs(
   orchestrator: JobRunnerLike,
   jobs: readonly JobDefinition[],
-  o: { dataDir: string; now?: () => Date; logger?: Logger },
+  o: { dataDir: string; now?: () => Date; logger?: Logger; marketing?: MarketingRuntime },
 ): Promise<JobRunReport[]> {
   const now = o.now ?? (() => new Date());
   const reports: JobRunReport[] = [];
@@ -58,7 +59,13 @@ export async function runJobs(
       const states = await readJson<Record<string, Record<string, string>>>(jobStatePath(o.dataDir), {});
       const state = { ...(states[job.name] ?? {}) };
       r = await orchestrator.runCodeJob(job.name, job.role, (tools) =>
-        job.run({ ...tools, now: now(), state }),
+        job.run({
+          ...tools,
+          now: now(),
+          state,
+          dataDir: o.dataDir,
+          ...(o.marketing ? { marketing: o.marketing } : {}),
+        }),
       );
       if (r.status === 'completed')
         await writeJson(jobStatePath(o.dataDir), { ...states, [job.name]: state });

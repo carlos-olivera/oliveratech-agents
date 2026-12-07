@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MODEL_PRICES_USD_PER_MTOK } from './model-prices.js';
+import { adPolicyOverrideSchema, resolveAdPolicy, type AdPolicy } from '../marketing/policy.js';
 import { LLM_ROLES, type LlmRole } from './roles.js';
 
 /**
@@ -23,6 +24,19 @@ export interface Config {
   budgets: Record<LlmRole, Budget>;
   /** USD per month allowed for paid ads. 0 (default) blocks every ad-related tool call. */
   adSpendCapUsd: number;
+  /** 0 = nothing released; 1 = the owner released tranche 1 (capped by OT_AD_TRANCHE1_USD). Never above 1 here. */
+  adTranche: 0 | 1;
+  /** Maximum cost per paid licence during the test (USD). */
+  adCacMaxUsd: number;
+  /** Caps and thresholds of the ad guardian and the cycle decision (OT_AD_PERMANENT_CAP_USD, …). */
+  adPolicy: AdPolicy;
+  /** All OT_GOOGLE_ADS_* variables are present. The values are never read into Config. */
+  googleAdsConfigured: boolean;
+  /** LinkedIn cadence defined by the owner (posts per week); 0 = not defined yet. */
+  linkedinPostsPerWeek: number;
+  /** Sender name and short bio for signed marketing drafts; null = drafts keep {{placeholders}}. */
+  ownerName: string | null;
+  ownerBio: string | null;
   tracingEnabled: boolean;
   /** Global kill switch: when false, no agent runs; conversations are handed to a human. */
   agentsEnabled: boolean;
@@ -63,12 +77,26 @@ export const DEFAULT_MODELS: Readonly<Record<LlmRole, string>> = {
   qa: 'gpt-5.4-nano',
 };
 
-/** Conservative defaults; override per role with OT_BUDGET_<ROLE>_<LIMIT>. */
+/**
+ * ILLUSTRATIVE defaults so a fresh checkout runs with a hard cut. Size them for your own traffic and set
+ * the real values in the environment: OT_BUDGET_<LIMIT> (every role) and OT_BUDGET_<ROLE>_<LIMIT>.
+ */
 export const DEFAULT_BUDGET: Budget = {
-  runMaxTokens: 60_000,
-  runMaxUsd: 0.05,
-  dayMaxTokens: 2_000_000,
-  dayMaxUsd: 0.25,
+  runMaxTokens: 50_000,
+  runMaxUsd: 0.04,
+  dayMaxTokens: 1_500_000,
+  dayMaxUsd: 0.3,
+};
+
+/**
+ * Customer-path roles on the stronger model (sales, support) run several tool calls per customer turn, each
+ * one resending the long prompt and the tool schemas: with the general per-run default, a sales turn was cut
+ * right after create_quote and the conversation went to a human. They get their own (illustrative) defaults;
+ * OT_BUDGET_* (global) and OT_BUDGET_<ROLE>_* still override them.
+ */
+export const ROLE_DEFAULT_BUDGET: Readonly<Partial<Record<LlmRole, Budget>>> = {
+  sales: { runMaxTokens: 200_000, runMaxUsd: 0.15, dayMaxTokens: 4_000_000, dayMaxUsd: 1.5 },
+  support: { runMaxTokens: 200_000, runMaxUsd: 0.15, dayMaxTokens: 4_000_000, dayMaxUsd: 1.5 },
 };
 
 const BUDGET_KEYS = {
@@ -85,6 +113,21 @@ const bool = (def: boolean) =>
     .transform((v) => (v === undefined ? def : v === 'true' || v === '1'));
 
 const intIn = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
+
+/** A JSON document validated by `schema`. Parse errors never echo the value. */
+const jsonOf = <T>(schema: z.ZodType<T>) =>
+  z
+    .string()
+    .max(10_000)
+    .transform((raw, ctx) => {
+      try {
+        return JSON.parse(raw) as unknown;
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'must be valid JSON' });
+        return z.NEVER;
+      }
+    })
+    .pipe(schema);
 const usd = z.coerce.number().min(0).max(1_000);
 
 /** Bearer tokens are opaque; the platform accepts [A-Za-z0-9._~+/=-]{20,4096}. */
@@ -172,14 +215,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     models[role] = m;
   }
 
-  const globalBudget = {} as Budget;
+  // Global overrides only for the limits actually set (they apply to every role, role defaults included).
+  const globalBudget: Partial<Budget> = {};
   for (const [k, suffix] of Object.entries(BUDGET_KEYS) as [keyof Budget, string][]) {
     const schema = k.endsWith('Usd') ? usd : intIn(1, 100_000_000);
-    globalBudget[k] = take(`OT_BUDGET_${suffix}`, schema, DEFAULT_BUDGET[k]) ?? DEFAULT_BUDGET[k];
+    const v = take(`OT_BUDGET_${suffix}`, schema.optional());
+    if (v !== undefined) globalBudget[k] = v;
   }
   const budgets = {} as Record<LlmRole, Budget>;
   for (const role of LLM_ROLES) {
-    const b = { ...globalBudget };
+    const b: Budget = { ...DEFAULT_BUDGET, ...ROLE_DEFAULT_BUDGET[role], ...globalBudget };
     for (const [k, suffix] of Object.entries(BUDGET_KEYS) as [keyof Budget, string][]) {
       const schema = k.endsWith('Usd') ? usd : intIn(1, 100_000_000);
       b[k] = take(`OT_BUDGET_${roleEnv(role)}_${suffix}`, schema, b[k]) ?? b[k];
@@ -191,6 +236,38 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
 
   const adSpendCapUsd = take('OT_AD_SPEND_CAP_USD', usd, 0) ?? 0;
+  const adTranche = (take('OT_AD_TRANCHE', z.enum(['0', '1']), '0') ?? '0') === '1' ? 1 : 0;
+  const adPolicy = resolveAdPolicy({
+    permanentMonthlyCapUsd: take('OT_AD_PERMANENT_CAP_USD', usd, 0) ?? 0,
+    tranche1CapUsd: take('OT_AD_TRANCHE1_USD', usd, 0) ?? 0,
+    override: take('OT_AD_POLICY_JSON', jsonOf(adPolicyOverrideSchema).optional()) ?? {},
+  });
+  if (adPolicy.tranche1CapUsd > adPolicy.permanentMonthlyCapUsd)
+    issues.push('OT_AD_TRANCHE1_USD: must not exceed OT_AD_PERMANENT_CAP_USD');
+  const adCacMaxUsd =
+    take('OT_AD_CAC_MAX_USD', z.coerce.number().min(1).max(50), adPolicy.defaultCacMaxUsd) ??
+    adPolicy.defaultCacMaxUsd;
+  const ownerName = take('OT_OWNER_NAME', z.string().trim().min(1).max(80).optional()) ?? null;
+  const ownerBio = take('OT_OWNER_BIO', z.string().trim().min(1).max(300).optional()) ?? null;
+  const linkedinPostsPerWeek = take('OT_LINKEDIN_POSTS_PER_WEEK', intIn(0, 14), 0) ?? 0;
+  // Google Ads credentials: all or none. Only their presence is recorded (values stay in the environment).
+  const adsVars = [
+    'OT_GOOGLE_ADS_CUSTOMER_ID',
+    'OT_GOOGLE_ADS_DEVELOPER_TOKEN',
+    'OT_GOOGLE_ADS_CLIENT_ID',
+    'OT_GOOGLE_ADS_CLIENT_SECRET',
+    'OT_GOOGLE_ADS_REFRESH_TOKEN',
+  ];
+  const adsSet = adsVars.filter((v) => !!env[v]);
+  if (adsSet.length > 0 && adsSet.length < adsVars.length)
+    issues.push(`OT_GOOGLE_ADS_*: set all of ${adsVars.join(', ')} or none`);
+  if (adTranche === 1 && adSpendCapUsd <= 0)
+    issues.push(
+      'OT_AD_TRANCHE=1 needs OT_AD_SPEND_CAP_USD > 0 (a released tranche without a cap is a mistake)',
+    );
+  if (adTranche === 1 && (adPolicy.permanentMonthlyCapUsd <= 0 || adPolicy.tranche1CapUsd <= 0))
+    issues.push('OT_AD_TRANCHE=1 needs OT_AD_PERMANENT_CAP_USD > 0 and OT_AD_TRANCHE1_USD > 0');
+  const googleAdsConfigured = adsSet.length === adsVars.length;
   const tracingEnabled = take('OT_TRACING_ENABLED', bool(true)) ?? true;
   const agentsEnabled = take('OT_AGENTS_ENABLED', bool(true)) ?? true;
   const maxTurns = take('OT_MAX_TURNS', intIn(1, 50), 12) ?? 12;
@@ -218,6 +295,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     models,
     budgets,
     adSpendCapUsd,
+    adTranche,
+    adCacMaxUsd,
+    adPolicy,
+    googleAdsConfigured,
+    linkedinPostsPerWeek,
+    ownerName,
+    ownerBio,
     tracingEnabled,
     agentsEnabled,
     maxTurns,
