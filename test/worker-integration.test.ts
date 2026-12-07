@@ -162,21 +162,32 @@ describe('worker against the simulated platform (scripted model, offline)', () =
     const due = await dueJobs(dir, now());
     expect(due.map((j) => j.name)).toEqual(JOBS.map((j) => j.name));
     const { runnable, skipped } = partitionByToken({ mcpTokens: { ceo: 'x'.repeat(20) } }, due);
-    expect(runnable.map((j) => j.role)).toEqual(['ceo', 'ceo']);
-    expect(skipped).toHaveLength(JOBS.length - 2);
+    expect(runnable.map((j) => j.name)).toEqual([
+      'ceo-daily-digest',
+      'channel-usage-alarms',
+      'marketing-ad-guardian',
+      'marketing-weekly-evaluation',
+    ]);
+    expect(skipped).toHaveLength(JOBS.length - 4);
 
     const reports = await runJobs(h.orchestrator, runnable, { dataDir: dir, now });
     expect(reports).toEqual([
       { job: 'ceo-daily-digest', status: 'completed' },
       { job: 'channel-usage-alarms', status: 'completed' },
+      { job: 'marketing-ad-guardian', status: 'completed' },
+      { job: 'marketing-weekly-evaluation', status: 'completed' },
     ]);
     expect((await readdir(join(dir, 'digests'))).sort()).toEqual([
       'ceo-daily-digest-2026-12-06.md',
       'channel-usage-alarms-2026-12-06.md',
+      'marketing-ad-guardian-2026-12-06.md',
+      'marketing-weekly-evaluation-2026-12-06.md',
     ]);
     expect(await readLastRuns(dir)).toEqual({
       'ceo-daily-digest': '2026-12-06T12:00:00.000Z',
       'channel-usage-alarms': '2026-12-06T12:00:00.000Z',
+      'marketing-ad-guardian': '2026-12-06T12:00:00.000Z',
+      'marketing-weekly-evaluation': '2026-12-06T12:00:00.000Z',
     });
     expect((await dueJobs(dir, now())).map((j) => j.name)).not.toContain('ceo-daily-digest');
 
@@ -188,7 +199,7 @@ describe('worker against the simulated platform (scripted model, offline)', () =
       now,
     );
     await run(orchestratorSession(h.orchestrator));
-    expect(logs.filter((l) => l.includes('job skipped'))).toHaveLength(JOBS.length - 2);
+    expect(logs.filter((l) => l.includes('job skipped'))).toHaveLength(JOBS.length - 4);
     expect(h.models.ceo.calls).toBe(1); // ceo job not due again; the alarms job never calls a model
   });
 });

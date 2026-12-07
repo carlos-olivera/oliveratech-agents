@@ -68,6 +68,45 @@ export function sampleChannelUsage(month = '2026-12'): Record<string, unknown> {
   };
 }
 
+/**
+ * Invented sample of get_acquisition_funnel (fake figures, the contract documented in docs/captacion.md):
+ * funnel events per utm_source / utm_medium / utm_campaign. Measurement is UTM-only.
+ */
+export function sampleAcquisition(days = 7): Record<string, unknown> {
+  const row = (source: string, medium: string, campaign: string, c: number[], content?: string) => ({
+    utm_source: source,
+    utm_medium: medium,
+    utm_campaign: campaign,
+    ...(content ? { utm_content: content } : {}),
+    page_view: c[0],
+    cta_chat_opened: c[1],
+    quote_started: c[2],
+    quote_created: c[3],
+    charge_qr_issued: c[4],
+    payment_confirmed: c[5],
+    licences_paid: c[6],
+  });
+  return {
+    days,
+    attribution: 'utm_only',
+    rows: [
+      row('google', 'cpc', 'grupo1_correo', [80, 6, 3, 2, 1, 0, 0], 'rsa_a'),
+      row('google', 'cpc', 'grupo2_workspace', [40, 4, 2, 1, 0, 0, 0], 'rsa_a'),
+      row('linkedin', 'organic', 'gmail_a_dominio', [60, 5, 2, 2, 1, 1, 3], 'gancho1'),
+    ],
+    unattributed: {
+      page_view: 30,
+      cta_chat_opened: 2,
+      quote_started: 1,
+      quote_created: 1,
+      charge_qr_issued: 0,
+      payment_confirmed: 0,
+      licences_paid: 0,
+    },
+    tracking: { paid_page_views_last_24h: 14 },
+  };
+}
+
 /** One message of a simulated messaging thread (fake data). */
 export interface SimMessage {
   at: string;
@@ -155,6 +194,10 @@ const SHAPES: Record<string, z.ZodRawShape> = {
     reason: z.enum(['quote', 'purchase', 'long_support', 'voice_note', 'other']),
   },
   get_channel_usage: { month: z.string().optional() },
+  get_acquisition_funnel: {
+    days: z.number().int().min(1).max(90).optional(),
+    group_by: z.enum(['campaign', 'source']).optional(),
+  },
 };
 
 const HANDOFF_TTL_MS = 24 * 3_600_000;
@@ -196,6 +239,9 @@ export class SimulatedPlatform {
   readonly handoffs: SimHandoff[] = [];
   /** get_channel_usage result (tests replace it to simulate alarms). */
   channelUsage: Record<string, unknown> = sampleChannelUsage();
+  /** get_acquisition_funnel result (tests replace it). */
+  acquisition: Record<string, unknown> | ((days: number) => Record<string, unknown>) = (d) =>
+    sampleAcquisition(d);
   channelEnabled = true;
   private readonly roleByToken: Map<string, LlmRole>;
   private seq = 0;
@@ -473,6 +519,10 @@ export class SimulatedPlatform {
       }
       case 'get_channel_usage':
         return { ...this.channelUsage, ...(a.month ? { month: a.month } : {}) };
+      case 'get_acquisition_funnel': {
+        const days = typeof a.days === 'number' ? a.days : 7;
+        return typeof this.acquisition === 'function' ? this.acquisition(days) : this.acquisition;
+      }
       case 'mark_conversation_handled': {
         const t = [...this.threads.values()].find((x) => x.work_item_id === str('work_item_id'));
         if (!t) throw new Error('Work item not found or already handled');

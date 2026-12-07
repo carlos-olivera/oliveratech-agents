@@ -40,8 +40,10 @@ la base de conocimiento y el camino del dinero.
 5. **Personas en el circuito**: envío automático dentro de una conversación iniciada por el cliente y para
    plantillas transaccionales; **aprobación humana** para salientes sin opt-in, marketing, condiciones
    nuevas o reclamos con dinero.
-6. **Sin pauta pagada en el primer hito**: el agente de marketing no tiene herramientas de anuncios y un
-   tope de gasto (por defecto 0) bloquea por código cualquier intento.
+6. **Sin pauta pagada hasta que Carlos la libere**: el agente de marketing no tiene herramientas de anuncios y un
+   tope de gasto (por defecto 0) bloquea por código cualquier intento. El ciclo de captación solo prepara
+   **borradores** para aprobación humana y, cuando existan cuenta, pago, textos aprobados y tramo liberado, un
+   guardián en código mantiene el gasto dentro de USD 50 al mes ([docs/captacion.md](docs/captacion.md)).
 7. **WhatsApp para lo rápido, la web para lo largo**: por WhatsApp se resuelve en pocos mensajes; para
    cotizar, comprar, confirmar datos, soportes largos o notas de voz se envía **un** enlace personal a la
    web (chat y voz), como mucho uno por conversación cada 24 horas. Quien prefiere seguir por WhatsApp
@@ -106,6 +108,8 @@ echo "Hola, quiero 3 licencias" | pnpm chat --conversation demo-1 --lead lead_de
 pnpm approvals list               # aprobaciones pendientes
 pnpm jobs run ceo-daily-digest    # resumen diario del agente CEO
 pnpm jobs run channel-usage-alarms  # alarmas de uso de canales (código, sin modelo)
+pnpm marketing status               # ciclo de captación: fase, bloqueos, qué falta para la pauta
+pnpm marketing list                 # borradores pendientes de aprobación humana
 ```
 
 `pnpm sim:server --leaky` simula un servidor mal configurado que lista todas las herramientas a todos los

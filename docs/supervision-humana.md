@@ -90,7 +90,10 @@ está pendiente, el worker deja abierto el ítem de la cola; cuando se decide, l
   respuesta no sale; el cliente recibe un texto seguro y se escala (`guardrail_blocked_reply:<nombre>`).
 - **Máximo de turnos** (`OT_MAX_TURNS`): corta bucles y escala.
 - **Tope de pauta pagada** (`OT_AD_SPEND_CAP_USD`, por defecto 0): cualquier llamada relacionada con
-  anuncios se rechaza por código.
+  anuncios se rechaza por código. Con la pauta liberada, un guardián en código (tramos, tope diario, pausas
+  automáticas y alarmas al 50/80/100 %) la mantiene dentro de USD 50 al mes; ver [captacion.md](captacion.md).
+- **Aprobación humana de los borradores de captación** (anuncios, LinkedIn, mensajes, entrevistas):
+  `pnpm marketing approve <id> --by <persona>`. El código nunca publica, envía ni gasta.
 
 ## Qué ve la persona y qué no
 

@@ -9,6 +9,7 @@
  */
 import { parseArgs } from 'node:util';
 import { JOBS, type JobDefinition } from '../jobs/definitions.js';
+import { marketingRuntimeFrom } from '../marketing/runtime.js';
 import { dueJobs, partitionByToken, readLastRuns, runJobs } from '../jobs/runner.js';
 import { fail, loadCliConfig, start } from './common.js';
 
@@ -40,7 +41,10 @@ if (runnable.length === 0) process.exit(0);
 
 const orchestrator = await start(config, { roles: [...new Set(runnable.map((j) => j.role))] });
 try {
-  for (const r of await runJobs(orchestrator, runnable, { dataDir: config.dataDir }))
+  for (const r of await runJobs(orchestrator, runnable, {
+    dataDir: config.dataDir,
+    marketing: marketingRuntimeFrom(config),
+  }))
     console.log(`${r.job}: ${r.status}`);
 } finally {
   await orchestrator.close();

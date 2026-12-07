@@ -16,9 +16,9 @@ const EXPECTED_COUNTS = {
   attention: 19,
   sales: 22,
   support: 18,
-  marketing: 11,
+  marketing: 12,
   finance_supervisor: 10,
-  ceo: 14,
+  ceo: 15,
   qa: 8,
 };
 
@@ -48,6 +48,10 @@ describe('per-role tool visibility', () => {
     expect(ROLE_TOOLS.finance_supervisor).not.toContain('send_message');
     expect(ROLE_TOOLS.qa).not.toContain('send_message');
     // v0.3: handoff links only on the customer path; channel usage only for supervisors (read-only).
+    for (const role of LLM_ROLES)
+      expect(ROLE_TOOLS[role].includes('get_acquisition_funnel'), role).toBe(
+        ['marketing', 'ceo'].includes(role),
+      );
     for (const role of LLM_ROLES) {
       expect(ROLE_TOOLS[role].includes('create_handoff_link'), role).toBe(
         ['attention', 'sales', 'support'].includes(role),

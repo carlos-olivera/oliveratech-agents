@@ -1,7 +1,8 @@
 /**
  * Client-side mirror of the platform's per-role tool allow-list (oliveratech-platform
  * `src/mcp/roles.ts`, v0.1 plus the messaging work queue tools and, from platform v0.3, the WhatsApp → web
- * handoff (`create_handoff_link`) and channel-usage metrics (`get_channel_usage`)). Defense in depth: the platform remains
+ * handoff (`create_handoff_link`), channel-usage metrics (`get_channel_usage`) and, for marketing and ceo,
+ * the read-only UTM attribution `get_acquisition_funnel`). Defense in depth: the platform remains
  * the authority (it only lists and executes the tools of the role bound to each bearer token); this
  * copy makes sure an agent never even
  * sees a tool outside its role if the server were misconfigured or a token were swapped.
@@ -113,6 +114,7 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'get_funnel_stats',
     'list_unanswered_questions',
     'get_conversation_stats',
+    'get_acquisition_funnel',
   ],
   finance_supervisor: [
     'get_order',
@@ -141,6 +143,7 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'list_unanswered_questions',
     'get_conversation_stats',
     'get_channel_usage',
+    'get_acquisition_funnel',
   ],
   qa: [
     'search_knowledge',
