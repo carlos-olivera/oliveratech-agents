@@ -1,11 +1,13 @@
 /**
  * Client-side mirror of the platform's per-role tool allow-list (oliveratech-platform
- * `src/mcp/roles.ts`, v0.1 plus the messaging work queue tools). Defense in depth: the platform remains
+ * `src/mcp/roles.ts`, v0.1 plus the messaging work queue tools and, from platform v0.3, the WhatsApp → web
+ * handoff (`create_handoff_link`) and channel-usage metrics (`get_channel_usage`)). Defense in depth: the platform remains
  * the authority (it only lists and executes the tools of the role bound to each bearer token); this
  * copy makes sure an agent never even
  * sees a tool outside its role if the server were misconfigured or a token were swapped.
  *
- * Keep it in sync with the platform. A test pins the exact lists.
+ * Keep it in sync with the platform. A test pins the exact lists. A tool listed here but not served by an
+ * older platform is simply absent from the connection (see `RoleConnection.toolNames`).
  */
 export const LLM_ROLES = [
   'attention',
@@ -55,6 +57,8 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'send_message',
     'record_conversation_outcome',
     'report_unanswered_question',
+    // WhatsApp → web handoff (platform v0.3, WhatsApp threads only). Optional: older platforms do not list it.
+    'create_handoff_link',
     // Messaging work queue (conversation:read / conversation:write). Called by the worker's CODE
     // (RoleConnection.call), not something the model has to do.
     'list_pending_conversations',
@@ -79,6 +83,7 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'list_abandoned_quotes',
     'record_conversation_outcome',
     'report_unanswered_question',
+    'create_handoff_link',
   ],
   support: [
     ...CUSTOMER_FACING_READ,
@@ -94,6 +99,7 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'get_conversation_stats',
     'record_conversation_outcome',
     'report_unanswered_question',
+    'create_handoff_link',
   ],
   marketing: [
     'get_lead',
@@ -118,6 +124,7 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'escalate_to_human',
     'get_funnel_stats',
     'list_abandoned_quotes',
+    'get_channel_usage',
   ],
   ceo: [
     'get_order',
@@ -133,6 +140,7 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'list_abandoned_quotes',
     'list_unanswered_questions',
     'get_conversation_stats',
+    'get_channel_usage',
   ],
   qa: [
     'search_knowledge',
@@ -142,6 +150,7 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'get_order_status',
     'list_unanswered_questions',
     'get_conversation_stats',
+    'get_channel_usage',
   ],
 };
 

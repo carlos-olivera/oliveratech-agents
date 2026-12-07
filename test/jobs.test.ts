@@ -25,7 +25,7 @@ describe('scheduled supervisory jobs', () => {
       },
     });
     const job = JOBS.find((j) => j.name === 'ceo-daily-digest')!;
-    const r = await h.orchestrator.runJob(job.name, job.role, job.prompt);
+    const r = await h.orchestrator.runJob(job.name, job.role, job.prompt!);
     expect(r).toMatchObject({ status: 'completed', agent: 'ceo' });
     expect(h.sim.calls.map((c) => `${c.role}:${c.tool}`)).toEqual([
       'ceo:get_funnel_stats',

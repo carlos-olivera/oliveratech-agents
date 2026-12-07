@@ -9,17 +9,17 @@ import { createHarness, SIM_URL, type Harness } from './support/harness.js';
 import { call, offeredTools, say, step } from './support/scripted-model.js';
 
 /**
- * Platform ROLE_TOOLS v0.1 + messaging work queue, pinned: if the platform changes, this mirror must be
- * updated on purpose.
+ * Platform ROLE_TOOLS v0.1 + messaging work queue + v0.3 (create_handoff_link, get_channel_usage), pinned:
+ * if the platform changes, this mirror must be updated on purpose.
  */
 const EXPECTED_COUNTS = {
-  attention: 18,
-  sales: 21,
-  support: 17,
+  attention: 19,
+  sales: 22,
+  support: 18,
   marketing: 11,
-  finance_supervisor: 9,
-  ceo: 13,
-  qa: 7,
+  finance_supervisor: 10,
+  ceo: 14,
+  qa: 8,
 };
 
 const FORBIDDEN = [
@@ -47,6 +47,15 @@ describe('per-role tool visibility', () => {
     expect(ROLE_TOOLS.attention).not.toContain('issue_charge');
     expect(ROLE_TOOLS.finance_supervisor).not.toContain('send_message');
     expect(ROLE_TOOLS.qa).not.toContain('send_message');
+    // v0.3: handoff links only on the customer path; channel usage only for supervisors (read-only).
+    for (const role of LLM_ROLES) {
+      expect(ROLE_TOOLS[role].includes('create_handoff_link'), role).toBe(
+        ['attention', 'sales', 'support'].includes(role),
+      );
+      expect(ROLE_TOOLS[role].includes('get_channel_usage'), role).toBe(
+        ['ceo', 'finance_supervisor', 'qa'].includes(role),
+      );
+    }
   });
 
   it('attention has the messaging work-queue tools; they never need human approval and are code-only', () => {

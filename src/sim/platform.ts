@@ -26,6 +26,92 @@ export interface SimOptions {
   tokens?: Readonly<Record<LlmRole, string>>;
   /** Clock for queue timestamps (default: a fixed fake clock that advances 1 s per event). */
   now?: () => Date;
+  /** Tools this server does not serve at all, to simulate an older platform (e.g. before v0.3). */
+  omitTools?: readonly string[];
+  /**
+   * Leads must exist (demo leads, thread leads, leads created by upsert_lead): log_interaction, upsert_lead
+   * with a lead_id, get_lead and create_quote answer not_found for an unknown lead_id, like the platform.
+   */
+  strictLeads?: boolean;
+}
+
+/** Tool failure with a platform error code (`{ ok: false, error: { code } }`). */
+export class SimToolError extends Error {
+  constructor(
+    public readonly code: string,
+    message = code,
+    /** Structured error details, as the platform sends them (customer_message, next_step, retryable). */
+    public readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+}
+
+/** A simulated web handoff link (create_handoff_link). */
+export interface SimHandoff {
+  handoff_id: string;
+  thread_id: string;
+  reason: string;
+  url: string;
+  created_at: string;
+  expires_at: string;
+  status: 'active' | 'revoked' | 'used';
+}
+
+/** Invented sample of get_channel_usage (fake figures, shape of the platform v0.3 contract). */
+export function sampleChannelUsage(month = '2026-12'): Record<string, unknown> {
+  return {
+    month,
+    voice: { minutes_used: 42, minutes_cap: 300, used_pct: 14 },
+    handoff: { links_sent: 10, links_opened: 6, deflection_rate: 0.6 },
+    whatsapp: { service_sent: 120, free_service_monthly: 1000, warn_at: 800, marketing_sent_unapproved: 0 },
+    elevenlabs_credits: { status: 'ok', remaining_pct: 72 },
+    alarms: [],
+    last_7_days: {
+      voice_minutes: 12,
+      conversations_by_channel: { whatsapp: 18, web_chat: 7, web_voice: 3 },
+      handoff: { links_sent: 4, links_opened: 3, deflection_rate: 0.75 },
+    },
+  };
+}
+
+/**
+ * Invented sample of get_acquisition_funnel (fake figures, the contract documented in docs/captacion.md):
+ * funnel events per utm_source / utm_medium / utm_campaign. Measurement is UTM-only.
+ */
+export function sampleAcquisition(days = 7): Record<string, unknown> {
+  const row = (source: string, medium: string, campaign: string, c: number[], content?: string) => ({
+    utm_source: source,
+    utm_medium: medium,
+    utm_campaign: campaign,
+    ...(content ? { utm_content: content } : {}),
+    page_view: c[0],
+    cta_chat_opened: c[1],
+    quote_started: c[2],
+    quote_created: c[3],
+    charge_qr_issued: c[4],
+    payment_confirmed: c[5],
+    licences_paid: c[6],
+  });
+  return {
+    days,
+    attribution: 'utm_only',
+    rows: [
+      row('google', 'cpc', 'grupo1_correo', [80, 6, 3, 2, 1, 0, 0], 'rsa_a'),
+      row('google', 'cpc', 'grupo2_workspace', [40, 4, 2, 1, 0, 0, 0], 'rsa_a'),
+      row('linkedin', 'organic', 'gmail_a_dominio', [60, 5, 2, 2, 1, 1, 3], 'gancho1'),
+    ],
+    unattributed: {
+      page_view: 30,
+      cta_chat_opened: 2,
+      quote_started: 1,
+      quote_created: 1,
+      charge_qr_issued: 0,
+      payment_confirmed: 0,
+      licences_paid: 0,
+    },
+    tracking: { paid_page_views_last_24h: 14 },
+  };
 }
 
 /** One message of a simulated messaging thread (fake data). */
@@ -53,6 +139,41 @@ interface SimOrder {
   paid: boolean;
   active: boolean;
   quote_id: string;
+  /** Set by confirm_provisioning_data: the Workspace administrator to create. */
+  admin?: { email: string; firstName: string; lastName: string };
+  /** Set by accept_quote_terms. */
+  termsAccepted?: boolean;
+  /** Set by set_billing_details: invoice document or "sin factura". */
+  billing?: { invoice: boolean; documentNumber?: string; legalName?: string };
+  /** Set by set_contact_details. */
+  contactEmail?: string;
+  /** Licences quoted (create_quote quantity). */
+  quantity?: number;
+}
+
+/** Transactional templates the platform renders itself (the text, amounts included, is written by code). */
+const TEMPLATES = ['quote_summary', 'charge_qr_link', 'purchase_details'] as const;
+/** Price-like amounts in a free-text body: held by the WhatsApp send policy (free_text_contains_amounts). */
+const AMOUNT_RE =
+  /(?:\b(?:Bs\.?|BOB|USD|US\$)|\$)\s?\d|\d[\d.,]*\s?(?:Bs\b|BOB\b|USD\b|bolivianos\b|d[oó]lares\b)|\d+(?:[.,]\d+)?\s?%/i;
+
+/** Administrator fields the platform requires (OT_RC_ADMIN_SETUP_ENABLED=true), with their customer-facing label. */
+const ADMIN_FIELDS = [
+  ['adminEmail', 'el correo del administrador'],
+  ['adminFirstName', 'el nombre del administrador'],
+  ['adminLastName', 'el apellido del administrador'],
+] as const;
+
+/** Same shape as the platform's workspace_admin_data_missing: details.customer_message lists what is missing. */
+function adminDataMissing(missing: readonly string[]): SimToolError {
+  const labels = ADMIN_FIELDS.filter(([k]) => missing.includes(k)).map(([, label]) => label);
+  const list = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} y ${labels.at(-1)}` : labels[0];
+  return new SimToolError('workspace_admin_data_missing', 'Workspace admin data missing', {
+    customer_message: `Para crear la cuenta de administrador de tu Google Workspace necesito ${list}.`,
+    missing,
+    next_step: 'ask_customer_and_retry',
+    retryable: true,
+  });
 }
 
 const SAMPLE_UNIT_MINOR = 12345; // "Bs 123,45": invented sample value
@@ -65,10 +186,22 @@ const loose = z.object({}).passthrough();
 const SHAPES: Record<string, z.ZodRawShape> = {
   get_lead: { lead_id: z.string() },
   upsert_lead: { lead_id: z.string().optional(), channel: z.string(), display_name: z.string().optional() },
+  log_interaction: {
+    lead_id: z.string(),
+    thread_id: z.string().optional(),
+    channel: z.string().optional(),
+    summary: z.string().optional(),
+  },
   search_knowledge: { query: z.string(), locale: z.string().optional() },
   get_policy: { policy_key: z.string(), as_of: z.string().optional() },
   get_prices: { product_type: z.string(), sku: z.string().optional(), quantity: z.number().int().optional() },
   check_eligibility: { product_type: z.string(), facts: z.record(z.string(), z.unknown()) },
+  confirm_provisioning_data: {
+    order_id: z.string(),
+    values: z.record(z.string(), z.string()),
+    read_back_values: z.record(z.string(), z.string()),
+    thread_id: z.string().optional(),
+  },
   create_quote: {
     lead_id: z.string(),
     product_type: z.string(),
@@ -80,6 +213,23 @@ const SHAPES: Record<string, z.ZodRawShape> = {
   issue_charge: { quote_id: z.string() },
   get_order_status: { order_id: z.string(), poll_provider: z.boolean().optional() },
   get_order: { order_id: z.string() },
+  get_billing_details: { order_id: z.string() },
+  set_billing_details: {
+    order_id: z.string(),
+    invoice_requested: z.boolean().optional(),
+    document_type: z.enum(['NIT', 'CI', 'CEX', 'PAS', 'OD']).optional(),
+    document_number: z.string().optional(),
+    complement: z.string().optional(),
+    legal_name: z.string().optional(),
+  },
+  accept_activation_notice: { order_id: z.string(), quote_id: z.string(), accepted: z.boolean() },
+  set_contact_details: {
+    order_id: z.string(),
+    contact_email: z.string().optional(),
+    contact_phone: z.string().optional(),
+    use_whatsapp_number: z.boolean().optional(),
+    customer_confirmed: z.literal(true),
+  },
   open_case: {
     lead_id: z.string(),
     order_id: z.string().optional(),
@@ -110,7 +260,19 @@ const SHAPES: Record<string, z.ZodRawShape> = {
   list_pending_conversations: { limit: z.number().int().optional() },
   read_conversation: { thread_id: z.string() },
   mark_conversation_handled: { work_item_id: z.string(), note: z.string().max(500).optional() },
+  create_handoff_link: {
+    thread_id: z.string(),
+    reason: z.enum(['quote', 'purchase', 'long_support', 'voice_note', 'other']),
+  },
+  get_channel_usage: { month: z.string().optional() },
+  get_acquisition_funnel: {
+    days: z.number().int().min(1).max(90).optional(),
+    group_by: z.enum(['campaign', 'source']).optional(),
+  },
 };
+
+const HANDOFF_TTL_MS = 24 * 3_600_000;
+const HANDOFF_MAX_PER_DAY = 5;
 
 const WINDOW_MS = 24 * 3_600_000;
 
@@ -145,6 +307,18 @@ export class SimulatedPlatform {
   /** Messaging work queue (simulated WhatsApp-like channel). */
   readonly threads = new Map<string, SimThread>();
   readonly handled: Array<{ work_item_id: string; note: string }> = [];
+  readonly handoffs: SimHandoff[] = [];
+  /** record_conversation_outcome calls (intent / outcome), to assert how a conversation was closed. */
+  readonly outcomes: Array<Record<string, unknown>> = [];
+  /** Messages held by the send policy (never delivered), with the reason. */
+  readonly held: Array<{ thread_id: string; reason: string; role: LlmRole }> = [];
+  /** Leads that exist (strictLeads). */
+  readonly leads = new Set<string>(['lead_demo-1', 'lead_demo-2']);
+  /** get_channel_usage result (tests replace it to simulate alarms). */
+  channelUsage: Record<string, unknown> = sampleChannelUsage();
+  /** get_acquisition_funnel result (tests replace it). */
+  acquisition: Record<string, unknown> | ((days: number) => Record<string, unknown>) = (d) =>
+    sampleAcquisition(d);
   channelEnabled = true;
   private readonly roleByToken: Map<string, LlmRole>;
   private seq = 0;
@@ -164,6 +338,21 @@ export class SimulatedPlatform {
     return new Date(Date.UTC(2026, 11, 6, 12, 0, 0) + ++this.tick * 1000).toISOString();
   }
 
+  /**
+   * Test helper: what the customer actually received on a thread (the WhatsApp ledger): bodies of auto-sent
+   * send_message calls, in order.
+   */
+  delivered(threadId: string): string[] {
+    return (this.threads.get(threadId)?.messages ?? [])
+      .filter((m) => m.direction === 'outbound' && m.text !== null)
+      .map((m) => m.text!);
+  }
+
+  /** Test helper: tool names called on the platform, in order (optionally for one role). */
+  toolOrder(role?: LlmRole): string[] {
+    return this.calls.filter((c) => !role || c.role === role).map((c) => c.tool);
+  }
+
   /** Test/demo helper: what the channel bridge does when a verified customer message arrives. */
   simulateInbound(
     threadId: string,
@@ -171,6 +360,7 @@ export class SimulatedPlatform {
     text: string | null,
     o: { type?: string; channel?: string } = {},
   ): SimThread {
+    this.leads.add(leadId);
     let t = this.threads.get(threadId);
     if (!t) {
       t = {
@@ -229,6 +419,13 @@ export class SimulatedPlatform {
 
   private handle(role: LlmRole, tool: string, a: Record<string, unknown>): unknown {
     const str = (k: string) => (typeof a[k] === 'string' ? (a[k] as string) : '');
+    if (
+      this.opts.strictLeads &&
+      ['get_lead', 'upsert_lead', 'log_interaction', 'create_quote'].includes(tool) &&
+      str('lead_id') &&
+      !this.leads.has(str('lead_id'))
+    )
+      throw new SimToolError('not_found', 'Lead not found');
     switch (tool) {
       case 'get_lead':
         return {
@@ -238,8 +435,11 @@ export class SimulatedPlatform {
           consents: { marketing: false, transactional: true },
           orders: [],
         };
-      case 'upsert_lead':
-        return { lead_id: str('lead_id') || this.id('lead'), created: !a.lead_id, stage: 'new' };
+      case 'upsert_lead': {
+        const lead = str('lead_id') || this.id('lead');
+        this.leads.add(lead);
+        return { lead_id: lead, created: !a.lead_id, stage: 'new' };
+      }
       case 'search_knowledge':
         return {
           confirmed: true,
@@ -275,8 +475,17 @@ export class SimulatedPlatform {
           ],
           note: 'Precios simulados. Solo la cotización es vinculante.',
         };
-      case 'check_eligibility':
+      case 'check_eligibility': {
+        // Same strict input as the platform's workspace product: product_type slug, facts = { domain }.
+        const facts = (a.facts ?? {}) as Record<string, unknown>;
+        const keys = Object.keys(facts);
+        const domainOk =
+          typeof facts.domain === 'string' &&
+          /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(facts.domain);
+        if (str('product_type') !== 'workspace' || keys.length !== 1 || !domainOk)
+          throw new SimToolError('invalid_input', 'Invalid product facts');
         return { eligible: true, reasons: [] };
+      }
       case 'create_quote': {
         const qty = typeof a.quantity === 'number' ? a.quantity : 1;
         const amount = SAMPLE_UNIT_MINOR * qty;
@@ -289,6 +498,7 @@ export class SimulatedPlatform {
           paid: false,
           active: false,
           quote_id: quote,
+          quantity: qty,
         });
         return {
           order_id: order,
@@ -311,7 +521,31 @@ export class SimulatedPlatform {
           display: display(SAMPLE_UNIT_MINOR),
           expired: false,
         };
-      case 'issue_charge':
+      case 'confirm_provisioning_data': {
+        const o = this.orders.get(str('order_id'));
+        if (!o) throw new SimToolError('not_found', 'Order not found');
+        const values = (a.values ?? {}) as Record<string, string>;
+        const readBack = (a.read_back_values ?? {}) as Record<string, string>;
+        const missing = ADMIN_FIELDS.map(([k]) => k).filter((k) => !values[k]?.trim());
+        if (missing.length) throw adminDataMissing(missing);
+        const problems: string[] = [];
+        if (!values.adminEmail!.toLowerCase().endsWith(`@${values.domain ?? ''}`.toLowerCase()))
+          problems.push('admin_email_must_belong_to_domain');
+        if (Object.entries(values).some(([k, v]) => readBack[k] !== v)) problems.push('readback_mismatch');
+        if (problems.length)
+          throw new SimToolError('invalid_input', 'Invalid provisioning data', { problems });
+        o.admin = {
+          email: values.adminEmail!,
+          firstName: values.adminFirstName!,
+          lastName: values.adminLastName!,
+        };
+        return { ok: true, order_id: o.order_id, confirmed: true };
+      }
+      case 'issue_charge': {
+        const o = [...this.orders.values()].find((x) => x.quote_id === str('quote_id'));
+        if (!o) throw new SimToolError('not_found', 'Quote not found');
+        if (!o.admin) throw adminDataMissing(ADMIN_FIELDS.map(([k]) => k));
+        o.state = 'charge_issued';
         return {
           status: 'charge_issued',
           charge: {
@@ -320,6 +554,7 @@ export class SimulatedPlatform {
             qr_page_url: 'https://qr.example.invalid/sim',
           },
         };
+      }
       case 'get_order_status':
       case 'get_order': {
         const o = this.orders.get(str('order_id'));
@@ -332,6 +567,41 @@ export class SimulatedPlatform {
           quote: { quote_id: o.quote_id, display: display(SAMPLE_UNIT_MINOR) },
         };
       }
+      case 'get_billing_details':
+        return { order_id: str('order_id'), billing: null };
+      case 'accept_quote_terms': {
+        const o =
+          this.orders.get(str('order_id')) ??
+          [...this.orders.values()].find((x) => x.quote_id === str('quote_id'));
+        if (!o) throw new SimToolError('not_found', 'Quote not found');
+        o.termsAccepted = true;
+        return { ok: true, order_id: o.order_id, quote_id: o.quote_id, accepted: true };
+      }
+      case 'set_billing_details': {
+        const sinFactura = a.invoice_requested === false;
+        // Like the platform: a redaction marker is never a document number.
+        if (!sinFactura && /\[[A-Z_]+\]/.test(str('document_number')))
+          throw new SimToolError('nit_invalid', 'Document number is a redaction marker');
+        if (!sinFactura && (!str('document_number') || !str('legal_name')))
+          throw new SimToolError('datos_facturacion_incompletos');
+        const o = this.orders.get(str('order_id'));
+        if (o)
+          o.billing = sinFactura
+            ? { invoice: false }
+            : { invoice: true, documentNumber: str('document_number'), legalName: str('legal_name') };
+        return { ok: true, order_id: str('order_id'), sin_factura: sinFactura };
+      }
+      case 'accept_activation_notice':
+        return { ok: true, order_id: str('order_id'), accepted: a.accepted === true };
+      case 'set_contact_details': {
+        if (!str('contact_email')) throw new SimToolError('datos_contacto_faltantes');
+        const o = this.orders.get(str('order_id'));
+        if (o) o.contactEmail = str('contact_email');
+        return { status: 'saved', contact: { email_masked: 'c***@example.com', phone_source: 'whatsapp' } };
+      }
+      case 'record_conversation_outcome':
+        this.outcomes.push({ ...a });
+        return { ok: true, recorded: true };
       case 'open_case':
         return {
           case_id: this.id('case'),
@@ -345,17 +615,8 @@ export class SimulatedPlatform {
         this.boardTasks.push(t);
         return { task_id: t.task_id, status: 'open' };
       }
-      case 'send_message': {
-        const kind = str('kind');
-        const auto = (kind === 'reply' && !!a.thread_id) || (kind === 'transactional' && !!a.template_id);
-        const band = auto && a.declares_new_condition !== true ? 'auto' : 'draft_for_approval';
-        const m = { message_id: this.id('msg'), band, kind, role };
-        this.outbox.push(m);
-        const thread = this.threads.get(str('thread_id'));
-        if (thread && band === 'auto')
-          thread.messages.push({ at: this.nowIso(), direction: 'outbound', text: str('body'), type: 'text' });
-        return { messageId: m.message_id, band, status: band === 'auto' ? 'approved' : 'pending_approval' };
-      }
+      case 'send_message':
+        return this.sendMessage(role, a);
       case 'get_funnel_stats':
         return { days: a.days ?? 7, leads: 12, quotes: 5, paid: 2, active: 2, simulated: true };
       case 'get_conversation_stats':
@@ -395,6 +656,37 @@ export class SimulatedPlatform {
           })),
         };
       }
+      case 'create_handoff_link': {
+        const t = this.threads.get(str('thread_id'));
+        if (!t) throw new SimToolError('not_found', 'Thread not found');
+        if (t.channel !== 'whatsapp') throw new SimToolError('not_whatsapp_thread');
+        const now = new Date(this.nowIso());
+        const lastDay = this.handoffs.filter(
+          (h) =>
+            h.thread_id === t.thread_id && now.getTime() - new Date(h.created_at).getTime() < HANDOFF_TTL_MS,
+        );
+        if (lastDay.length >= HANDOFF_MAX_PER_DAY) throw new SimToolError('rate_limited');
+        // A new link revokes the previous unused one.
+        for (const h of lastDay) if (h.status === 'active') h.status = 'revoked';
+        const n = ++this.seq;
+        const h: SimHandoff = {
+          handoff_id: `hof_sim-${n}`,
+          thread_id: t.thread_id,
+          reason: str('reason'),
+          url: `https://www.oliveratech.com/?h=sim-handoff-${n}`,
+          created_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + HANDOFF_TTL_MS).toISOString(),
+          status: 'active',
+        };
+        this.handoffs.push(h);
+        return { handoff_id: h.handoff_id, url: h.url, expires_at: h.expires_at };
+      }
+      case 'get_channel_usage':
+        return { ...this.channelUsage, ...(a.month ? { month: a.month } : {}) };
+      case 'get_acquisition_funnel': {
+        const days = typeof a.days === 'number' ? a.days : 7;
+        return typeof this.acquisition === 'function' ? this.acquisition(days) : this.acquisition;
+      }
       case 'mark_conversation_handled': {
         const t = [...this.threads.values()].find((x) => x.work_item_id === str('work_item_id'));
         if (!t) throw new Error('Work item not found or already handled');
@@ -407,9 +699,69 @@ export class SimulatedPlatform {
     }
   }
 
+  /**
+   * Like the platform's send policy: auto inside an inbound thread and for known transactional templates
+   * (content rendered here, from the order); on WhatsApp a free-text body with price-like amounts is held
+   * (free_text_contains_amounts) and never delivered. `delivered` is true only when the message went out.
+   */
+  private sendMessage(role: LlmRole, a: Record<string, unknown>): Record<string, unknown> {
+    const str = (k: string) => (typeof a[k] === 'string' ? (a[k] as string) : '');
+    const kind = str('kind');
+    const thread = this.threads.get(str('thread_id'));
+    const template = str('template_id');
+    let text = str('body');
+    if (kind === 'transactional') {
+      if (!(TEMPLATES as readonly string[]).includes(template))
+        throw new SimToolError('invalid_input', 'Unknown or missing template_id', {
+          next_step: `use one of: ${TEMPLATES.join(', ')}`,
+        });
+      const o = this.orders.get(str('order_id'));
+      if (!o) throw new SimToolError('not_found', 'Order not found', { next_step: 'create_quote_first' });
+      if (template === 'charge_qr_link' && o.state !== 'charge_issued')
+        throw new SimToolError('invalid_state', 'No charge issued for this order', {
+          next_step: 'issue_charge_first',
+        });
+      const total = display(SAMPLE_UNIT_MINOR * (o.quantity ?? 1));
+      text =
+        template === 'quote_summary'
+          ? `Resumen de tu cotización: ${o.quantity ?? 1} usuario(s), total ${total}. Válida hasta 31/12/2026.`
+          : template === 'charge_qr_link'
+            ? `Tu QR de pago (${total}): https://qr.example.invalid/sim`
+            : `Detalle de tu pedido ${o.order_id}.`;
+    }
+    const auto = (kind === 'reply' && !!a.thread_id) || kind === 'transactional';
+    let band = auto && a.declares_new_condition !== true ? 'auto' : 'draft_for_approval';
+    let reason: string | null = null;
+    if (band === 'auto' && kind === 'reply' && thread?.channel === 'whatsapp' && AMOUNT_RE.test(text)) {
+      band = 'draft_for_approval';
+      reason = 'free_text_contains_amounts';
+    }
+    const m = { message_id: this.id('msg'), band, kind, role };
+    this.outbox.push(m);
+    if (reason && thread) this.held.push({ thread_id: thread.thread_id, reason, role });
+    if (thread && band === 'auto')
+      thread.messages.push({ at: this.nowIso(), direction: 'outbound', text, type: 'text' });
+    return {
+      messageId: m.message_id,
+      band,
+      status: band === 'auto' ? 'approved' : 'pending_approval',
+      delivered: band === 'auto',
+      ...(reason
+        ? {
+            reason,
+            next_step:
+              'Do not resend amounts as free text: send the quote with kind=transactional, template_id=quote_summary and order_id.',
+          }
+        : {}),
+    };
+  }
+
   private buildServer(role: LlmRole): McpServer {
     const server = new McpServer({ name: 'oliveratech-platform-sim', version: '0.1.0' });
-    const names = this.opts.strictRoles === false ? ALL_TOOLS : ROLE_TOOLS[role];
+    const omit = new Set(this.opts.omitTools ?? []);
+    const names = (this.opts.strictRoles === false ? ALL_TOOLS : ROLE_TOOLS[role]).filter(
+      (n) => !omit.has(n),
+    );
     for (const name of names) {
       const shape = SHAPES[name];
       server.registerTool(
@@ -418,11 +770,18 @@ export class SimulatedPlatform {
         async (args: unknown) => {
           const a = (args ?? {}) as Record<string, unknown>;
           this.calls.push({ role, tool: name, args: a });
-          let result: { ok: true; data: unknown } | { ok: false; error: { code: string; message: string } };
+          let result:
+            | { ok: true; data: unknown }
+            | { ok: false; error: { code: string; message: string; details?: Record<string, unknown> } };
           try {
             result = { ok: true, data: this.handle(role, name, a) };
           } catch (e) {
-            result = { ok: false, error: { code: 'not_found', message: (e as Error).message } };
+            const code = e instanceof SimToolError ? e.code : 'not_found';
+            const details = e instanceof SimToolError ? e.details : undefined;
+            result = {
+              ok: false,
+              error: { code, message: (e as Error).message, ...(details ? { details } : {}) },
+            };
           }
           return {
             content: [{ type: 'text' as const, text: JSON.stringify(result) }],

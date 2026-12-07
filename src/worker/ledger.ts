@@ -27,6 +27,13 @@ export interface LedgerEntry {
   freeText?: boolean;
   approvalId?: string;
   escalated?: boolean;
+  /** Thread of the work item (platform id, no customer data). */
+  threadId?: string;
+  /**
+   * When a web handoff link was delivered in this batch (by the agent or the voice-note reply). Read to
+   * send at most one link per thread every 24 h; cleared if the reply could not be delivered.
+   */
+  handoffAt?: string;
 }
 
 export type LedgerEntries = Record<string, LedgerEntry>;
