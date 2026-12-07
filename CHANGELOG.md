@@ -3,6 +3,36 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/);
 versioning: [SemVer](https://semver.org/).
 
+## [0.3.0] - 2026-12-06
+
+Requires oliveratech-platform with `create_handoff_link` and `get_channel_usage` for the new features;
+against an older platform both degrade gracefully (tools are discovered over MCP).
+
+### Added
+
+- WhatsApp → web handoff: in WhatsApp threads, `attention` (and `sales` / `support` when it saves many
+  messages) sends ONE personal web link (`create_handoff_link`) in the same reply when the conversation
+  moves to quoting, purchasing, confirming data or long support. Customers who stay on WhatsApp keep being
+  served there as before.
+- Deterministic voice-note reply in the worker: a batch of only audio messages is answered by code (no
+  model, no transcription) with a fixed text and the web link (`reason=voice_note`), at most one link per
+  thread every 24 h (outbound messages + worker ledger); otherwise a fixed text without a link.
+- Run context tells customer agents whether the handoff is available and whether a link was already sent
+  in the last 24 h (`enlace_web`, `enlace_web_ya_enviado_24h`).
+- Job `channel-usage-alarms` (role `ceo`, daily): code-only job (new job kind, no model, no budget) that
+  formats `get_channel_usage` alarms (🟢/🟡/🔴) into the digest, adds a weekly report on Mondays
+  (America/La_Paz), opens one board task per critical alarm per month via `escalate_to_human`, and writes
+  "métrica no disponible" when the tool is missing. Small job state in `<OT_DATA_DIR>/jobs-state.json`.
+- Simulated platform: `create_handoff_link` (single active link, 5 per thread per 24 h, `rate_limited`),
+  `get_channel_usage` with fake figures, and `omitTools` to simulate an older platform.
+
+### Changed
+
+- Allow-lists: `create_handoff_link` for `attention` (19), `sales` (22), `support` (18);
+  `get_channel_usage` for `ceo` (14), `finance_supervisor` (10), `qa` (8).
+- `WorkerSession` gains `hasTool`; `Orchestrator` gains `hasTool` and `runCodeJob`; `TurnResult` gains
+  `handoffLinkSent`; ledger entries record `threadId` and `handoffAt` (no customer data).
+
 ## 0.2.1
 
 - Fix: the container could not write to a root-owned volume (`OT_DATA_DIR is not writable…` crash loop on Railway). New `docker/entrypoint.sh` fixes the ownership of `OT_DATA_DIR` and drops privileges to `node` before running the worker.

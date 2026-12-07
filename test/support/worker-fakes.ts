@@ -28,6 +28,8 @@ export class FakeSession implements WorkerSession {
   escalations: Array<{ reason: string; leadId: string | null; conversationId: string }> = [];
   approvals = new Map<string, string>();
   closed = 0;
+  /** Tools the fake platform does not list (e.g. an older platform without create_handoff_link). */
+  missingTools = new Set<string>();
   /** Per-call hook: return a value to override the result, or throw to simulate a failure. */
   onCall: (tool: string, args: Record<string, unknown>) => unknown = () => undefined;
   turnResult: (input: TurnInput) => TurnResult | Promise<TurnResult> = () => ({
@@ -79,6 +81,14 @@ export class FakeSession implements WorkerSession {
       }
       case 'send_message':
         return ok({ messageId: `msg_${this.calls.length}`, band: 'auto', status: 'approved' });
+      case 'create_handoff_link': {
+        const n = this.tools('create_handoff_link').length;
+        return ok({
+          handoff_id: `hof_${n}`,
+          url: `https://www.example.invalid/?h=fake-token-${n}`,
+          expires_at: '2026-12-07T12:00:00Z',
+        });
+      }
       case 'mark_conversation_handled': {
         const i = this.threads.findIndex((x) => x.work_item_id === args.work_item_id);
         if (i < 0) return notOk('not_found');
@@ -88,6 +98,10 @@ export class FakeSession implements WorkerSession {
       default:
         throw new Error(`unexpected tool ${tool}`);
     }
+  }
+
+  hasTool(_role: LlmRole, tool: string): boolean {
+    return !this.missingTools.has(tool);
   }
 
   async runTurn(input: TurnInput): Promise<TurnResult> {

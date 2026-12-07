@@ -9,6 +9,9 @@
 > `RunState`) for risky messages, output guardrails against invented prices/deadlines and false
 > "paid/active" claims, per-agent budgets with a hard cut, and privacy-preserving logs and traces. Money,
 > charging, activation and ledger entries happen **only in platform code**; agents can only _request_.
+> WhatsApp handles quick questions; quoting, purchasing, long support and voice notes continue on the web
+> through one personal handoff link per conversation per 24 h, and a deterministic daily job turns the
+> platform's channel-usage alarms into the supervisor digest.
 > A long-running worker consumes the platform's messaging work queue and runs scheduled jobs; it ships
 > with a Dockerfile and Railway config ([docs/deployment.md](docs/deployment.md)). Tests run fully offline
 > (simulated MCP server + scripted model). MIT licensed.
@@ -39,6 +42,10 @@ la base de conocimiento y el camino del dinero.
    nuevas o reclamos con dinero.
 6. **Sin pauta pagada en el primer hito**: el agente de marketing no tiene herramientas de anuncios y un
    tope de gasto (por defecto 0) bloquea por código cualquier intento.
+7. **WhatsApp para lo rápido, la web para lo largo**: por WhatsApp se resuelve en pocos mensajes; para
+   cotizar, comprar, confirmar datos, soportes largos o notas de voz se envía **un** enlace personal a la
+   web (chat y voz), como mucho uno por conversación cada 24 horas. Quien prefiere seguir por WhatsApp
+   sigue atendido. Detalle en [docs/agentes.md](docs/agentes.md#de-whatsapp-a-la-web).
 
 ## Arquitectura
 
@@ -98,6 +105,7 @@ pnpm sim:server                   # http://127.0.0.1:8787/mcp
 echo "Hola, quiero 3 licencias" | pnpm chat --conversation demo-1 --lead lead_demo-1 --thread thr_demo-1
 pnpm approvals list               # aprobaciones pendientes
 pnpm jobs run ceo-daily-digest    # resumen diario del agente CEO
+pnpm jobs run channel-usage-alarms  # alarmas de uso de canales (código, sin modelo)
 ```
 
 `pnpm sim:server --leaky` simula un servidor mal configurado que lista todas las herramientas a todos los

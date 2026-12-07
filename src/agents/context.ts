@@ -29,6 +29,11 @@ export interface OrchestratorContext {
   threadId: string | null;
   /** Job name for scheduled supervisory runs. */
   job: string | null;
+  /**
+   * Set by the worker (code): a web handoff link was already sent in this conversation in the last 24 h.
+   * Optional so RunStates serialized by earlier versions still load.
+   */
+  handoffLinkRecent?: boolean;
   evidence: ToolEvidence[];
 }
 
@@ -57,6 +62,7 @@ export function newConversationContext(input: {
   channel: Channel;
   leadId?: string | null;
   threadId?: string | null;
+  handoffLinkRecent?: boolean;
 }): OrchestratorContext {
   return {
     conversationId: input.conversationId,
@@ -65,6 +71,7 @@ export function newConversationContext(input: {
     leadId: input.leadId ?? null,
     threadId: input.threadId ?? null,
     job: null,
+    handoffLinkRecent: input.handoffLinkRecent === true,
     evidence: [],
   };
 }

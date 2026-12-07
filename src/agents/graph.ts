@@ -2,6 +2,7 @@ import { Agent, handoff, type Model, type RunContext } from '@openai/agents';
 import type { LlmRole } from '../config/roles.js';
 import type { RoleConnection } from '../mcp/connection.js';
 import type { OrchestratorContext } from './context.js';
+import { HANDOFF_TOOL } from './handoff.js';
 import { HANDOFF_DESCRIPTIONS, PROMPTS } from './prompts.js';
 
 export type OtAgent = Agent<OrchestratorContext>;
@@ -17,13 +18,19 @@ export interface GraphDeps {
  * Channel identifiers are appended by code from the run context (set by the channel bridge), so the
  * model never has to trust ids typed by the customer.
  */
-function contextBlock(ctx: OrchestratorContext, now: Date): string {
+function contextBlock(ctx: OrchestratorContext, now: Date, handoffTool: boolean): string {
   const lines = [`- fecha_hora_utc: ${now.toISOString()}`];
   if (ctx.kind === 'conversation') {
     lines.push(`- conversation_id: ${ctx.conversationId}`);
     lines.push(`- channel: ${ctx.channel ?? 'desconocido'}`);
     lines.push(`- lead_id: ${ctx.leadId ?? '(aún no registrado: usa upsert_lead)'}`);
     lines.push(`- thread_id: ${ctx.threadId ?? '(sin hilo entrante verificado)'}`);
+    if (ctx.channel === 'whatsapp') {
+      // Whether the web handoff is possible is decided by code (tool listed + verified thread), not by the model.
+      const available = handoffTool && !!ctx.threadId;
+      lines.push(`- enlace_web: ${available ? 'disponible' : 'no disponible (atiende todo por aquí)'}`);
+      if (available) lines.push(`- enlace_web_ya_enviado_24h: ${ctx.handoffLinkRecent ? 'sí' : 'no'}`);
+    }
   } else {
     lines.push(`- tarea_programada: ${ctx.job ?? 'desconocida'}`);
   }
@@ -38,7 +45,8 @@ function makeAgent(role: LlmRole, deps: GraphDeps): OtAgent {
     name: role,
     handoffDescription: HANDOFF_DESCRIPTIONS[role] ?? '',
     instructions: (rc: RunContext<OrchestratorContext>) =>
-      PROMPTS[role] + contextBlock(rc.context, deps.now?.() ?? new Date()),
+      PROMPTS[role] +
+      contextBlock(rc.context, deps.now?.() ?? new Date(), conn.toolNames.includes(HANDOFF_TOOL)),
     model: deps.models[role],
     modelSettings: { parallelToolCalls: false },
     tools: conn.tools,

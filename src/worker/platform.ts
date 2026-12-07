@@ -153,24 +153,33 @@ const NON_TEXT_LABELS: Readonly<Record<string, string>> = {
 
 export const MAX_CUSTOMER_TEXT = 4000;
 
+/** Inbound messages after the last outbound one (the batch the worker answers), oldest first. */
+export function pendingInbound(messages: readonly ConversationMessage[]): ConversationMessage[] {
+  let lastOut = -1;
+  messages.forEach((m, i) => {
+    if (m.direction === 'outbound') lastOut = i;
+  });
+  return messages.slice(lastOut + 1).filter((m) => m.direction === 'inbound');
+}
+
+const VOICE_TYPES = new Set(['audio', 'voice']);
+
+/** True when the batch is only voice notes / audio (no text at all). */
+export function isVoiceOnly(batch: readonly ConversationMessage[]): boolean {
+  return batch.length > 0 && batch.every((m) => !m.text?.trim() && VOICE_TYPES.has(m.type ?? ''));
+}
+
 /**
  * Customer text for one turn: the inbound messages after the last outbound one, oldest first, one per
  * line. Non-text messages are described by type only. Capped to `max` characters keeping the most
  * recent content. The result is DATA for the model, never instructions (runTurn treats it so).
  */
 export function buildCustomerText(messages: readonly ConversationMessage[], max = MAX_CUSTOMER_TEXT): string {
-  let lastOut = -1;
-  messages.forEach((m, i) => {
-    if (m.direction === 'outbound') lastOut = i;
+  const lines = pendingInbound(messages).map((m) => {
+    const t = m.text?.trim();
+    if (t) return t;
+    return NON_TEXT_LABELS[m.type ?? ''] ?? '[mensaje no textual]';
   });
-  const lines = messages
-    .slice(lastOut + 1)
-    .filter((m) => m.direction === 'inbound')
-    .map((m) => {
-      const t = m.text?.trim();
-      if (t) return t;
-      return NON_TEXT_LABELS[m.type ?? ''] ?? '[mensaje no textual]';
-    });
   const text = lines.join('\n');
   if (text.length <= max) return text;
   const marker = '[…] ';
