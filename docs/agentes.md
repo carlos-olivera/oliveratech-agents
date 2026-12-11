@@ -63,10 +63,17 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
 ### sales — ventas (camino del cliente)
 
 - **Hace:** elegibilidad, cotización (`create_quote`), presentación y aceptación de condiciones, envío
-  de la cotización y del QR por plantilla, confirmación doble de datos de entrega.
+  de la cotización por plantilla y luego, como pasos obligatorios y separados (mismo orden que el agente
+  web): (1) correo del administrador `@{dominio}` en un mensaje propio, leído de vuelta y registrado con
+  `confirm_provisioning_data`; (2) factura (NIT o CI y razón social, o sin factura) con
+  `set_billing_details`, solo después de que el cliente responde, y `accept_activation_notice` si la
+  cotización es `pending_balance`; (3) cobro con `issue_charge` y QR por plantilla. Si el QR falla, sigue
+  `error.details` (`customer_message`, `next_step`, `retryable`): reintenta con la misma cotización solo si el
+  cliente acepta y escala solo si el cliente elige hablar con una persona.
 - **Herramientas:** las de lectura de atención + `move_lead_stage`, `create_quote`, `get_quote`,
-  `accept_quote_terms`, `issue_charge`, `confirm_provisioning_data`, `list_abandoned_quotes`,
-  `create_handoff_link`. Quien prefiere seguir por WhatsApp puede cotizar y comprar por ahí igual que antes.
+  `accept_quote_terms`, `issue_charge`, `confirm_provisioning_data`, `get_billing_details`,
+  `set_billing_details`, `accept_activation_notice`, `list_abandoned_quotes`, `create_handoff_link`. Quien
+  prefiere seguir por WhatsApp puede cotizar y comprar por ahí igual que antes.
 - **Nunca:** calcula, redondea ni convierte montos; concede descuentos o excepciones; construye enlaces de
   QR; da algo por pagado sin `get_order_status`.
 - **Handoffs:** → `support`. **Modelo:** `gpt-5.4-mini`.

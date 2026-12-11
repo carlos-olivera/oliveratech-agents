@@ -159,6 +159,16 @@ const SHAPES: Record<string, z.ZodRawShape> = {
   issue_charge: { quote_id: z.string() },
   get_order_status: { order_id: z.string(), poll_provider: z.boolean().optional() },
   get_order: { order_id: z.string() },
+  get_billing_details: { order_id: z.string() },
+  set_billing_details: {
+    order_id: z.string(),
+    invoice_requested: z.boolean().optional(),
+    document_type: z.enum(['NIT', 'CI', 'CEX', 'PAS', 'OD']).optional(),
+    document_number: z.string().optional(),
+    complement: z.string().optional(),
+    legal_name: z.string().optional(),
+  },
+  accept_activation_notice: { order_id: z.string(), quote_id: z.string(), accepted: z.boolean() },
   open_case: {
     lead_id: z.string(),
     order_id: z.string().optional(),
@@ -429,6 +439,16 @@ export class SimulatedPlatform {
           quote: { quote_id: o.quote_id, display: display(SAMPLE_UNIT_MINOR) },
         };
       }
+      case 'get_billing_details':
+        return { order_id: str('order_id'), billing: null };
+      case 'set_billing_details': {
+        const sinFactura = a.invoice_requested === false;
+        if (!sinFactura && (!str('document_number') || !str('legal_name')))
+          throw new SimToolError('datos_facturacion_incompletos');
+        return { ok: true, order_id: str('order_id'), sin_factura: sinFactura };
+      }
+      case 'accept_activation_notice':
+        return { ok: true, order_id: str('order_id'), accepted: a.accepted === true };
       case 'open_case':
         return {
           case_id: this.id('case'),

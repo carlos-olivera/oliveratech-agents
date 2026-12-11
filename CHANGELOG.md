@@ -3,6 +3,23 @@
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/);
 versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- WhatsApp `sales` prompt aligned with the web agent purchase flow, as separate mandatory steps: conditions →
+  quote summary → admin email (own message, verbatim text, must end in `@{dominio}`, read-back, then
+  `confirm_provisioning_data` with `domain` + `adminEmail`; real error reasons from `details.problems`) →
+  invoice (own message, verbatim question, `set_billing_details` only after the customer answers;
+  `invoice_requested=false` for no invoice; `accept_activation_notice` after an explicit yes for
+  `pending_balance`) → charge. Provisioning data now comes BEFORE the charge.
+- QR failures follow `error.details` (`customer_message` word for word, `next_step`, `retryable`): retry with the
+  same `quote_id` only after the customer agrees, escalate only if the customer chooses a person after the
+  second failure; fallback text when there are no details. AI-assistant disclosure only in the first message
+  or when resuming.
+- Allow-list: `get_billing_details`, `set_billing_details` and `accept_activation_notice` for `sales` (25),
+  with minimal simulated-platform handlers. They need no human approval.
+
 ## [0.4.0] - 2026-12-06
 
 Stacked on 0.3.0 (WhatsApp handoff). Works against the current platform; `get_acquisition_funnel`
