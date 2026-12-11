@@ -9,12 +9,13 @@ import { createHarness, SIM_URL, type Harness } from './support/harness.js';
 import { call, offeredTools, say, step } from './support/scripted-model.js';
 
 /**
- * Platform ROLE_TOOLS v0.1 + messaging work queue + v0.3 (create_handoff_link, get_channel_usage), pinned:
+ * Platform ROLE_TOOLS v0.1 + messaging work queue + v0.3 (create_handoff_link, get_channel_usage) + sales
+ * billing tools (get_billing_details, set_billing_details, accept_activation_notice), pinned:
  * if the platform changes, this mirror must be updated on purpose.
  */
 const EXPECTED_COUNTS = {
   attention: 19,
-  sales: 22,
+  sales: 25,
   support: 18,
   marketing: 12,
   finance_supervisor: 10,
@@ -47,6 +48,10 @@ describe('per-role tool visibility', () => {
     expect(ROLE_TOOLS.attention).not.toContain('issue_charge');
     expect(ROLE_TOOLS.finance_supervisor).not.toContain('send_message');
     expect(ROLE_TOOLS.qa).not.toContain('send_message');
+    // Billing details and the activation notice: sales only.
+    for (const t of ['get_billing_details', 'set_billing_details', 'accept_activation_notice'])
+      for (const role of LLM_ROLES)
+        expect(ROLE_TOOLS[role].includes(t), `${role}:${t}`).toBe(role === 'sales');
     // v0.3: handoff links only on the customer path; channel usage only for supervisors (read-only).
     for (const role of LLM_ROLES)
       expect(ROLE_TOOLS[role].includes('get_acquisition_funnel'), role).toBe(
