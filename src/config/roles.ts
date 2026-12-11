@@ -2,7 +2,9 @@
  * Client-side mirror of the platform's per-role tool allow-list (oliveratech-platform
  * `src/mcp/roles.ts`, v0.1 plus the messaging work queue tools and, from platform v0.3, the WhatsApp → web
  * handoff (`create_handoff_link`), channel-usage metrics (`get_channel_usage`) and, for marketing and ceo,
- * the read-only UTM attribution `get_acquisition_funnel`). Defense in depth: the platform remains
+ * the read-only UTM attribution `get_acquisition_funnel`; for sales, the billing details and pending-balance
+ * activation notice tools `get_billing_details`, `set_billing_details` and `accept_activation_notice`).
+ * Defense in depth: the platform remains
  * the authority (it only lists and executes the tools of the role bound to each bearer token); this
  * copy makes sure an agent never even
  * sees a tool outside its role if the server were misconfigured or a token were swapped.
@@ -79,6 +81,10 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'accept_quote_terms',
     'issue_charge',
     'confirm_provisioning_data',
+    // Billing details (NIT/CI + razón social, or no invoice) and the pending-balance activation notice.
+    'get_billing_details',
+    'set_billing_details',
+    'accept_activation_notice',
     'escalate_to_human',
     'send_message',
     'list_abandoned_quotes',
