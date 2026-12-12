@@ -79,6 +79,18 @@ export const DEFAULT_BUDGET: Budget = {
   dayMaxUsd: 0.25,
 };
 
+/**
+ * Customer-path roles on the stronger model (sales, support) run several tool calls per customer turn, each
+ * one resending the long prompt and the tool schemas (≈ 10–15k input tokens per call): with the default
+ * 60k tokens / USD 0.05 per run, sales was cut after the 4th–5th call (right after create_quote) and the
+ * conversation went to a human. These are their own defaults; OT_BUDGET_* (global) and
+ * OT_BUDGET_<ROLE>_* still override them.
+ */
+export const ROLE_DEFAULT_BUDGET: Readonly<Partial<Record<LlmRole, Budget>>> = {
+  sales: { runMaxTokens: 250_000, runMaxUsd: 0.2, dayMaxTokens: 6_000_000, dayMaxUsd: 2 },
+  support: { runMaxTokens: 250_000, runMaxUsd: 0.2, dayMaxTokens: 3_000_000, dayMaxUsd: 1 },
+};
+
 const BUDGET_KEYS = {
   runMaxTokens: 'RUN_MAX_TOKENS',
   runMaxUsd: 'RUN_MAX_USD',
@@ -180,14 +192,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     models[role] = m;
   }
 
-  const globalBudget = {} as Budget;
+  // Global overrides only for the limits actually set (they apply to every role, role defaults included).
+  const globalBudget: Partial<Budget> = {};
   for (const [k, suffix] of Object.entries(BUDGET_KEYS) as [keyof Budget, string][]) {
     const schema = k.endsWith('Usd') ? usd : intIn(1, 100_000_000);
-    globalBudget[k] = take(`OT_BUDGET_${suffix}`, schema, DEFAULT_BUDGET[k]) ?? DEFAULT_BUDGET[k];
+    const v = take(`OT_BUDGET_${suffix}`, schema.optional());
+    if (v !== undefined) globalBudget[k] = v;
   }
   const budgets = {} as Record<LlmRole, Budget>;
   for (const role of LLM_ROLES) {
-    const b = { ...globalBudget };
+    const b: Budget = { ...DEFAULT_BUDGET, ...ROLE_DEFAULT_BUDGET[role], ...globalBudget };
     for (const [k, suffix] of Object.entries(BUDGET_KEYS) as [keyof Budget, string][]) {
       const schema = k.endsWith('Usd') ? usd : intIn(1, 100_000_000);
       b[k] = take(`OT_BUDGET_${roleEnv(role)}_${suffix}`, schema, b[k]) ?? b[k];

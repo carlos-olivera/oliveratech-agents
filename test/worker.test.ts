@@ -65,6 +65,33 @@ describe('worker: happy path', () => {
     expect(session.tools('list_pending_conversations')[0]!.args).toEqual({ limit: 20 });
   });
 
+  it('one turn per conversation per cycle: a second work item of the same thread waits', async () => {
+    const session = new FakeSession();
+    session.threads = [thread(1), { ...thread(1), work_item_id: 'wi_1b' }, thread(2)];
+    const { worker } = makeWorker({ session });
+    const r = await worker.runOnce();
+    expect(session.turns.map((t) => t.threadId)).toEqual(['thr_1', 'thr_2']);
+    expect(r).toMatchObject({ processed: 2, failed: 0 });
+    // The deferred item is still open for the next poll.
+    expect(session.threads.map((t) => t.work_item_id)).toEqual(['wi_1b']);
+  });
+
+  it('a held reply is escalated through the agent that ran the turn (no attention act on a sales turn)', async () => {
+    const session = new FakeSession();
+    session.threads = [thread(1)];
+    session.turnResult = () => ({
+      status: 'completed',
+      reply: 'Son Bs 370,35 por mes.',
+      agent: 'sales',
+    });
+    const { worker } = makeWorker({ session });
+    await worker.runOnce();
+    expect(session.tools('send_message')).toHaveLength(0);
+    expect(session.escalations).toMatchObject([
+      { reason: 'reply_not_sent:needs_review:free_text_amounts', role: 'sales' },
+    ]);
+  });
+
   it('uses the answering agent identity to deliver and does not resend what the agent already sent', async () => {
     const session = new FakeSession();
     session.threads = [thread(1), thread(2)];

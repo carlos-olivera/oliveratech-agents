@@ -8,6 +8,12 @@ export interface ConversationRecord {
   history: AgentInputItem[];
   lastAgent: string | null;
   updatedAt: string;
+  /**
+   * Orders this conversation quoted or located, and its current quote. Kept outside the (trimmed) history so
+   * a long WhatsApp sale still knows its order_id / quote_id when the create_quote result is trimmed away.
+   */
+  orderIds?: string[];
+  currentQuote?: { orderId: string; quoteId: string } | null;
 }
 
 export interface ConversationStore {

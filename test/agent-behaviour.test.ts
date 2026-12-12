@@ -39,6 +39,28 @@ const linkEv = (url: string): ToolEvidence => ({
 });
 const URL = 'https://www.oliveratech.com/?h=sim-handoff-1';
 
+/**
+ * WhatsApp turn of a conversation that sales already owns: the web link went out, the customer declined it
+ * and the decline turn started with sales (lastAgent=sales), so later turns start with sales too.
+ */
+async function salesTurn(h: Harness, o: { conversationId: string; threadId: string; text: string }) {
+  if (!(await h.conversations.get(o.conversationId)))
+    await h.conversations.save({
+      id: o.conversationId,
+      history: [],
+      lastAgent: 'sales',
+      updatedAt: '2026-12-06T12:00:00.000Z',
+    });
+  return h.orchestrator.runTurn({
+    conversationId: o.conversationId,
+    channel: 'whatsapp',
+    leadId: 'lead_wa-1',
+    threadId: o.threadId,
+    handoffLinkRecent: true,
+    text: o.text,
+  });
+}
+
 /** Everything the model was sent in a request (tool results included), as text. */
 const inputText = (req: ModelRequest) => JSON.stringify(req.input);
 const lastOrderId = (h: Harness) => [...h.sim.orders.keys()].at(-1)!;
@@ -200,21 +222,13 @@ describe('(a) handoff link guardrail in WhatsApp runs', () => {
 describe('(b) quote before provisioning data', () => {
   let h: Harness;
   afterEach(async () => h?.orchestrator.close());
+  // A web link already went out and the customer declined it: sales owns the conversation (lastAgent).
   const wa = (conversationId: string, text: string) =>
-    h.orchestrator.runTurn({
-      conversationId,
-      channel: 'whatsapp',
-      leadId: 'lead_wa-1',
-      threadId: 'thr_wa-b',
-      // A web link already went out: these tests cover the WhatsApp sales flow after it.
-      handoffLinkRecent: true,
-      text,
-    });
+    salesTurn(h, { conversationId, threadId: 'thr_wa-b', text });
 
   it('confirm_provisioning_data before create_quote is refused client-side and the agent recovers', async () => {
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('confirm_provisioning_data', confirmArgs('ord_inventado-1'))),
           step(call('check_eligibility', { product_type: 'workspace', facts: { domain: 'miempresa.com' } })),
@@ -242,7 +256,6 @@ describe('(b) quote before provisioning data', () => {
   it('an order quoted in an earlier turn is known in the next one', async () => {
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('create_quote', quoteArgs)),
           step(say('Te envié la cotización. ¿Cuál será el correo del administrador?')),
@@ -261,7 +274,6 @@ describe('(b) quote before provisioning data', () => {
     let gone = '';
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('create_quote', quoteArgs)),
           step(say('Te envié la cotización. ¿Cuál será el correo del administrador?')),
@@ -290,11 +302,13 @@ describe('(b) quote before provisioning data', () => {
     const order = [
       'check_eligibility →',
       'create_quote →',
+      'template_id=quote_summary',
       'accept_quote_terms',
       'confirm_provisioning_data',
       'set_billing_details',
       'set_contact_details',
-      'issue_charge.',
+      'issue_charge →',
+      'template_id=charge_qr_link',
     ].map((t) => sales.indexOf(t, sales.indexOf('ORDEN OBLIGATORIO')));
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -308,16 +322,9 @@ describe('(b) quote before provisioning data', () => {
 describe('(b) workspace administrator data (domain, e-mail, first and last name)', () => {
   let h: Harness;
   afterEach(async () => h?.orchestrator.close());
+  // A web link already went out and the customer declined it: sales owns the conversation (lastAgent).
   const wa = (conversationId: string, text: string) =>
-    h.orchestrator.runTurn({
-      conversationId,
-      channel: 'whatsapp',
-      leadId: 'lead_wa-1',
-      threadId: 'thr_wa-c',
-      // A web link already went out: these tests cover the WhatsApp sales flow after it.
-      handoffLinkRecent: true,
-      text,
-    });
+    salesTurn(h, { conversationId, threadId: 'thr_wa-c', text });
   const MISSING_NAMES =
     'Para crear la cuenta de administrador de tu Google Workspace necesito el nombre del administrador y el apellido del administrador.';
   const MISSING_ALL =
@@ -327,7 +334,6 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
   it('the simulator refuses confirm_provisioning_data without first/last name, like the platform', async () => {
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('create_quote', quoteArgs)),
           () => [call('confirm_provisioning_data', confirmArgs(lastOrderId(h), withoutNames))],
@@ -348,7 +354,6 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
   it('confirm with all four keys is stored; read-back mismatch and foreign e-mail are refused', async () => {
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('create_quote', quoteArgs)),
           () => [
@@ -384,7 +389,6 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
     const quoteId = () => h.sim.orders.get(lastOrderId(h))!.quote_id;
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('create_quote', quoteArgs)),
           () => [call('issue_charge', { quote_id: quoteId() })],
@@ -735,15 +739,7 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
   let h: Harness;
   afterEach(async () => h?.orchestrator.close());
   const T = 'thr_wa-e';
-  const wa = (id: string, text: string) =>
-    h.orchestrator.runTurn({
-      conversationId: id,
-      channel: 'whatsapp',
-      leadId: 'lead_wa-1',
-      threadId: T,
-      handoffLinkRecent: true,
-      text,
-    });
+  const wa = (id: string, text: string) => salesTurn(h, { conversationId: id, threadId: T, text });
   const BILLING_ASK =
     '¿Con factura o sin factura? Si es con factura, pásame el NIT o CI y la razón social. Y tu correo personal para la confirmación, por favor.';
   const EXPLAIN =
@@ -763,7 +759,6 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
   it('after the billing question the NIT reaches sales readable and is registered', async () => {
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('create_quote', quoteArgs)),
           step(say(BILLING_ASK)),
@@ -797,7 +792,6 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
     const quoteId = () => h.sim.orders.get(lastOrderId(h))!.quote_id;
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('create_quote', quoteArgs)),
           step(say(BILLING_ASK)),
@@ -840,7 +834,6 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
   it('"en revisión / una persona continuará" without escalate_to_human: re-prompted, sale continues', async () => {
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(call('create_quote', quoteArgs)),
           step(call('record_conversation_outcome', { intent: 'purchase', outcome: 'quoted' })),
@@ -860,7 +853,7 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
   it('the same claim twice becomes a real escalation (never an unbacked promise)', async () => {
     const STALL = 'Una persona del equipo continuará contigo.';
     h = await createHarness({
-      scripts: { attention: [step(call('transfer_to_sales'))], sales: [step(say(STALL)), step(say(STALL))] },
+      scripts: { sales: [step(say(STALL)), step(say(STALL))] },
     });
     const r = await wa('wa-e4', 'Quiero 3 licencias para miempresa.com');
     expect(r).toMatchObject({ status: 'blocked', detail: GUARDRAIL.humanHandoverRequiresEscalation });
@@ -872,7 +865,6 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
   it('with a real escalate_to_human the hand-over text passes; via send_message without it, it is refused', async () => {
     h = await createHarness({
       scripts: {
-        attention: [step(call('transfer_to_sales'))],
         sales: [
           step(
             call('send_message', {

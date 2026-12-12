@@ -89,15 +89,22 @@ contexto variable al final) se pagan casi una sola vez.
 
 ## Valores por defecto de presupuesto
 
-| Límite                        | Por defecto | Variable                                                      |
-| ----------------------------- | ----------: | ------------------------------------------------------------- |
-| Tokens por ejecución y agente |      60.000 | `OT_BUDGET_RUN_MAX_TOKENS` / `OT_BUDGET_<ROL>_RUN_MAX_TOKENS` |
-| USD por ejecución y agente    |        0,05 | `OT_BUDGET_RUN_MAX_USD` / `OT_BUDGET_<ROL>_RUN_MAX_USD`       |
-| Tokens por día y agente       |   2.000.000 | `OT_BUDGET_DAY_MAX_TOKENS` / `OT_BUDGET_<ROL>_DAY_MAX_TOKENS` |
-| USD por día y agente          |        0,25 | `OT_BUDGET_DAY_MAX_USD` / `OT_BUDGET_<ROL>_DAY_MAX_USD`       |
+| Límite                        | Por defecto |   `sales` | `support` | Variable                                                      |
+| ----------------------------- | ----------: | --------: | --------: | ------------------------------------------------------------- |
+| Tokens por ejecución y agente |      60.000 |   250.000 |   250.000 | `OT_BUDGET_RUN_MAX_TOKENS` / `OT_BUDGET_<ROL>_RUN_MAX_TOKENS` |
+| USD por ejecución y agente    |        0,05 |      0,20 |      0,20 | `OT_BUDGET_RUN_MAX_USD` / `OT_BUDGET_<ROL>_RUN_MAX_USD`       |
+| Tokens por día y agente       |   2.000.000 | 6.000.000 | 3.000.000 | `OT_BUDGET_DAY_MAX_TOKENS` / `OT_BUDGET_<ROL>_DAY_MAX_TOKENS` |
+| USD por día y agente          |        0,25 |      2,00 |      1,00 | `OT_BUDGET_DAY_MAX_USD` / `OT_BUDGET_<ROL>_DAY_MAX_USD`       |
 
-Con estos valores, el gasto en modelos tiene un **techo**: 7 agentes × USD 0,25 por día = USD 1,75 por día,
-es decir **como máximo ≈ USD 52,5 al mes** (30 días) si todos los agentes llegaran a su tope todos los días.
+`sales` y `support` tienen topes propios porque en un turno hacen varias llamadas y cada una reenvía el prompt
+largo y los esquemas de herramientas (≈ 10.000 a 15.000 tokens de entrada por llamada; los tokens en caché
+cuentan para el tope de tokens). Con 60.000 tokens / USD 0,05 por ejecución, ventas se cortaba en la 4.ª o 5.ª
+llamada (justo después de `create_quote`) y la conversación pasaba a una persona. Las variables globales
+`OT_BUDGET_*` siguen aplicando a todos los roles (también a estos) y las de rol a cada uno.
+
+Con estos valores, el gasto en modelos tiene un **techo**: 5 agentes × USD 0,25 + USD 2,00 (`sales`) + USD 1,00
+(`support`) = USD 4,25 por día, es decir **como máximo ≈ USD 127,5 al mes** (30 días) si todos los agentes
+llegaran a su tope todos los días.
 El uso normal debería quedar muy por debajo (ver el ejemplo por conversación). Al llegar al tope, el agente
 se corta y la conversación pasa a una persona. El tope de pauta pagada sigue en 0 (`OT_AD_SPEND_CAP_USD`).
 

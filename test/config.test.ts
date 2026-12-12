@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ConfigError,
   DEFAULT_BUDGET,
+  ROLE_DEFAULT_BUDGET,
   DEFAULT_MODELS,
   DEFAULT_WORKER,
   isAllowedMcpUrl,
@@ -79,7 +80,7 @@ describe('config validation', () => {
     );
   });
 
-  it('budget defaults: USD 0.05 per run, USD 0.25 per day per role, ad cap 0', () => {
+  it('budget defaults: USD 0.05 per run, USD 0.25 per day per role; sales/support sized for a sale; ad cap 0', () => {
     expect(DEFAULT_BUDGET).toEqual({
       runMaxTokens: 60_000,
       runMaxUsd: 0.05,
@@ -87,13 +88,20 @@ describe('config validation', () => {
       dayMaxUsd: 0.25,
     });
     const c = loadConfig(simEnv());
-    for (const b of Object.values(c.budgets)) {
-      expect(b.dayMaxUsd).toBe(0.25);
+    for (const [role, b] of Object.entries(c.budgets)) {
+      expect(b).toEqual(ROLE_DEFAULT_BUDGET[role as keyof typeof ROLE_DEFAULT_BUDGET] ?? DEFAULT_BUDGET);
       expect(b.runMaxUsd).toBeLessThanOrEqual(b.dayMaxUsd);
     }
+    // A WhatsApp sales turn (≈ 6 calls × 15k tokens) fits in one run.
+    expect(c.budgets.sales.runMaxTokens).toBeGreaterThanOrEqual(6 * 15_000);
     expect(c.adSpendCapUsd).toBe(0);
-    // Per-run must not exceed per-day, also against the new lower default.
-    fails(simEnv({ OT_BUDGET_SALES_RUN_MAX_USD: '0.3' }), /OT_BUDGET_SALES_\*/);
+    // Per-run must not exceed per-day.
+    fails(simEnv({ OT_BUDGET_SALES_RUN_MAX_USD: '3' }), /OT_BUDGET_SALES_\*/);
+    // A global override applies to every role, role defaults included.
+    const g = loadConfig(simEnv({ OT_BUDGET_RUN_MAX_TOKENS: '70000' }));
+    expect(g.budgets.sales.runMaxTokens).toBe(70_000);
+    expect(g.budgets.attention.runMaxTokens).toBe(70_000);
+    expect(g.budgets.sales.dayMaxUsd).toBe(2);
   });
 
   it('MCP URL matrix: https anywhere, http only for loopback or <service>.railway.internal', () => {

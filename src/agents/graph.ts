@@ -26,6 +26,7 @@ const WA_ROUTE_TEXT: Record<WaRoute, string> = {
   sales_after_decline:
     'el cliente ya recibió el enlace (o no se pudo generar) y prefiere WhatsApp: sigue TODO el proceso de ' +
     'compra por aquí, sin volver a ofrecer el enlace',
+  link_accepted: 'el cliente sigue por el enlace web: despídete con cordialidad, sin pasar a ventas',
 };
 
 const BILLING_DOC_TEXT: Record<'redacted' | 'redacted_again', string> = {
@@ -56,6 +57,11 @@ function contextBlock(ctx: OrchestratorContext, now: Date, handoffTool: boolean)
       if (ctx.waRoute) lines.push(`- ruta_whatsapp: ${ctx.waRoute} (${WA_ROUTE_TEXT[ctx.waRoute]})`);
     }
     if (ctx.billingDoc) lines.push(`- documento_factura: ${BILLING_DOC_TEXT[ctx.billingDoc]}`);
+    if (ctx.currentQuote)
+      lines.push(
+        `- cotizacion_en_curso: order_id ${ctx.currentQuote.orderId}, quote_id ${ctx.currentQuote.quoteId} ` +
+          '(úsalos en los pasos siguientes; no vuelvas a cotizar salvo que venza o cambie el pedido)',
+      );
   } else {
     lines.push(`- tarea_programada: ${ctx.job ?? 'desconocida'}`);
   }
@@ -95,7 +101,11 @@ export function buildCustomerGraph(deps: GraphDeps): CustomerGraph {
   const attention = makeAgent('attention', deps);
   const sales = makeAgent('sales', deps);
   const support = makeAgent('support', deps);
-  attention.handoffs = [handoff(sales), handoff(support)];
+  attention.handoffs = [
+    // Disabled by code for this turn when the customer already has the web link and did not decline it.
+    handoff(sales, { isEnabled: async ({ runContext }) => runContext.context?.salesHandoffBlocked !== true }),
+    handoff(support),
+  ];
   sales.handoffs = [handoff(support)];
   support.handoffs = [handoff(sales)];
   return { entry: attention, agents: { attention, sales, support } };

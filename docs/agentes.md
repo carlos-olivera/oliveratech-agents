@@ -154,7 +154,14 @@ la web con chat y panel de voz. El enlace es personal, de un solo uso y vale 24 
   y luego el código crea el enlace y manda el texto fijo).
 - **Nadie se queda sin atención:** si el cliente prefiere WhatsApp antes de recibir el enlace, se le envía una
   vez («si prefieres seguimos por aquí»); si lo rechaza después de recibirlo (o no se pudo generar), el
-  turno empieza directamente con ventas, que hace todo el proceso de compra por WhatsApp.
+  turno empieza directamente con ventas, que hace todo el proceso de compra por WhatsApp. Solo una
+  preferencia explícita por WhatsApp o un rechazo del enlace cuenta como rechazo («prefiero por aquí», «no
+  puedo abrir el link», «sigamos por WhatsApp»).
+- **Aceptar el enlace nunca pasa a ventas:** «sigo por el enlace», «perfecto, gracias», «ya entro», «lo hago en
+  la web» (sin una pregunta nueva) → `ruta_whatsapp=link_accepted`: el código responde una despedida fija, sin
+  modelo. Con el enlace ya entregado y sin rechazo, atención no tiene la transferencia a ventas en ese turno
+  (un solo agente por turno). El worker además procesa como mucho un elemento de la cola por hilo y ciclo, y
+  sus escalamientos por código salen con la identidad del agente que atendió el turno.
 - **Notas de voz:** no se escuchan ni se transcriben. Si lo pendiente de un hilo son **solo audios**, el
   worker responde por código, sin modelo, con un texto fijo y el enlace al asistente de voz de la web
   (`reason=voice_note`). Si ya se envió un enlace en las últimas 24 horas, responde un texto fijo sin
@@ -194,6 +201,23 @@ Errores vistos en pruebas reales por WhatsApp y cómo los evita el código (adem
   llega a la plataforma y no se escala.
 - **`not_found`:** el prompt de ventas obliga a recuperarse (revisar con `get_quote` / `get_order_status` o
   volver a cotizar y reintentar) y prohíbe `escalate_to_human` por un `not_found`.
+- **`lead_id` / `thread_id` los pone el código:** en una conversación, el wrapper MCP escribe el `lead_id` y el
+  `thread_id` del contexto en cada llamada cuyo esquema los tenga (reemplaza lo que haya tipeado el modelo; un
+  id mal copiado hacía que la plataforma respondiera `not_found` a ventas). Sin lead del canal se usa el que
+  creó `upsert_lead` en la conversación. La cotización en curso (`order_id`, `quote_id`) y los pedidos conocidos
+  se guardan con la conversación, fuera del historial recortado, y ventas los ve en el contexto
+  (`cotizacion_en_curso`).
+- **Montos en WhatsApp solo por plantilla:** la plataforma retiene todo texto libre con montos
+  (`free_text_contains_amounts`). La cotización sale con `send_message` `kind=transactional`,
+  `template_id=quote_summary` + `order_id`, y el QR con `template_id=charge_qr_link`; `delivered=true` solo si
+  salió (si no, `next_step`). Un `send_message` de texto libre con montos se rechaza con la instrucción (sin
+  pausa de aprobación) y una respuesta final con montos se re-pregunta una vez (`whatsapp_no_free_text_amounts`);
+  si se repite, el código envía `quote_summary` y un texto fijo. Nunca se escala por esto.
+- **Orden por WhatsApp:** dominio + usuarios en una pregunta → `check_eligibility`, `get_prices`, `create_quote`
+  y `quote_summary` en el mismo turno con las condiciones → `accept_quote_terms` y datos del administrador →
+  `confirm_provisioning_data` y, en el mismo mensaje, factura + correo de contacto → un solo «¿es correcto?» →
+  `set_billing_details`, `set_contact_details`, `issue_charge` y `charge_qr_link`: el QR en unas 8 respuestas
+  del cliente (objetivo ≤ 12).
 
 ## Alarmas de uso de canales
 

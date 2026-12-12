@@ -16,6 +16,7 @@ import {
   recordEvidenceAndScreen,
   roleAllowListGuardrail,
 } from '../guardrails/index.js';
+import type { OrchestratorContext } from '../agents/context.js';
 import { CODE_ONLY_TOOLS, ROLE_TOOLS, type LlmRole } from '../config/roles.js';
 import type { Logger } from '../observability/logger.js';
 import { normalizeToolArgs, toolErrorContent } from './normalize.js';
@@ -61,6 +62,37 @@ class NormalizingMcpServer extends MCPServerStreamableHttp {
       return toolErrorContent(n.code, n.message) as Awaited<ReturnType<MCPServerStreamableHttp['callTool']>>;
     return super.callTool(tool, n.args, ...rest);
   }
+}
+
+/** Tools whose thread_id is always the conversation's thread (others keep theirs only if the model sent one). */
+const THREAD_TOOLS = new Set(['send_message', 'create_handoff_link']);
+
+/**
+ * Channel ids are facts of the conversation, set by the channel bridge (run context), not something a model
+ * should copy: a mistyped lead_id made the platform answer not_found to sales (log_interaction, upsert_lead,
+ * create_quote). In a conversation run, CODE writes the context's lead_id / thread_id into every call whose
+ * schema takes them, replacing whatever the model typed.
+ */
+export function withConversationIds(
+  tool: string,
+  input: string,
+  ctx: Partial<OrchestratorContext> | undefined,
+  properties: Readonly<Record<string, unknown>>,
+): string {
+  if (ctx?.kind !== 'conversation' || (!ctx.leadId && !ctx.threadId)) return input;
+  let args: Record<string, unknown>;
+  try {
+    const v: unknown = JSON.parse(input || '{}');
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return input;
+    args = v as Record<string, unknown>;
+  } catch {
+    return input;
+  }
+  const out = { ...args };
+  if (ctx.leadId && 'lead_id' in properties) out.lead_id = ctx.leadId;
+  if (ctx.threadId && 'thread_id' in properties && (THREAD_TOOLS.has(tool) || 'thread_id' in args))
+    out.thread_id = ctx.threadId;
+  return JSON.stringify(out);
 }
 
 /**
@@ -112,6 +144,20 @@ export async function connectRole(o: RoleConnectionOptions): Promise<RoleConnect
     // Dynamic human-in-the-loop policy per call (see approvals/policy.ts).
     t.needsApproval = async (_ctx, input) =>
       approvalFor(o.role, t.name, (input ?? {}) as unknown as Record<string, unknown>).required;
+    const properties = ((t.parameters as { properties?: Record<string, unknown> }).properties ??
+      {}) as Record<string, unknown>;
+    const invoke = t.invoke;
+    t.invoke = (runContext, input, details) =>
+      invoke(
+        runContext,
+        withConversationIds(
+          t.name,
+          input,
+          runContext?.context as Partial<OrchestratorContext> | undefined,
+          properties,
+        ),
+        details,
+      );
   }
 
   return {
