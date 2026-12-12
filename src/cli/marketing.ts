@@ -51,11 +51,22 @@ if (existsSync('.env')) process.loadEnvFile('.env');
 const dataDir = process.env.OT_DATA_DIR || './data';
 const drafts = new DraftStore(dataDir);
 
+/** Marketing runtime from the environment; illustrative defaults when the config is incomplete. */
+const runtime = () => {
+  try {
+    return marketingRuntimeFrom(loadConfig());
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    return marketingRuntimeFrom();
+  }
+};
+
 try {
   if (cmd === 'export' && arg) {
     const cycle = values.cycle ? Number(values.cycle) : 1;
     if (!Number.isInteger(cycle) || cycle < 1) fail('--cycle must be a positive integer');
-    const pack = generateMaterialPack(cycle);
+    const rt = runtime();
+    const pack = generateMaterialPack(cycle, {}, { policy: rt.adConfig.policy, owner: rt.owner });
     const out = resolve(arg);
     await mkdir(out, { recursive: true });
     const files = renderPackFiles(cycle, pack);
@@ -78,13 +89,7 @@ try {
   } else if (cmd === 'status') {
     const now = new Date();
     const s = await loadCycleState(dataDir, now);
-    let cfg;
-    try {
-      cfg = loadConfig();
-    } catch (e) {
-      if (!(e instanceof ConfigError)) throw e;
-    }
-    const rt = marketingRuntimeFrom(cfg ?? {});
+    const rt = runtime();
     const a = checkActivation(rt.adConfig, {
       approvedAdCopy: await adCopyApproved(drafts, s.cycle),
       adapterAvailable: rt.adsPlatform !== null,
