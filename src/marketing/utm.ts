@@ -116,7 +116,7 @@ export const UTM_TABLE: readonly UtmRow[] = [
     note: 'URL final del grupo 2.',
   },
   {
-    channel: 'LinkedIn de Carlos · gancho 1',
+    channel: 'LinkedIn de la persona responsable · gancho 1',
     source: 'linkedin',
     medium: 'organic',
     campaign: 'gmail_a_dominio',
@@ -124,7 +124,7 @@ export const UTM_TABLE: readonly UtmRow[] = [
     note: 'Enlace en el primer comentario.',
   },
   {
-    channel: 'LinkedIn de Carlos · gancho 2 (checklist)',
+    channel: 'LinkedIn de la persona responsable · gancho 2 (checklist)',
     source: 'linkedin',
     medium: 'organic',
     campaign: 'guia_migracion',
@@ -132,7 +132,7 @@ export const UTM_TABLE: readonly UtmRow[] = [
     note: 'Enlace en el primer comentario.',
   },
   {
-    channel: 'LinkedIn de Carlos · gancho 3 (startups)',
+    channel: 'LinkedIn de la persona responsable · gancho 3 (startups)',
     source: 'linkedin',
     medium: 'organic',
     campaign: 'startups_2026',
@@ -140,15 +140,15 @@ export const UTM_TABLE: readonly UtmRow[] = [
     note: 'Enlace en el primer comentario.',
   },
   {
-    channel: 'LinkedIn de Carlos · gancho 4 (trayectoria)',
+    channel: 'LinkedIn de la persona responsable · gancho 4 (trayectoria)',
     source: 'linkedin',
     medium: 'organic',
     campaign: 'dia_uno_equipos',
     content: 'gancho4',
-    note: 'Validar con Carlos antes de publicar.',
+    note: 'Validar con la persona responsable antes de publicar.',
   },
   {
-    channel: 'LinkedIn de Carlos · gancho 5 (agentes de IA)',
+    channel: 'LinkedIn de la persona responsable · gancho 5 (agentes de IA)',
     source: 'linkedin',
     medium: 'organic',
     campaign: 'construir_en_publico',
@@ -156,7 +156,7 @@ export const UTM_TABLE: readonly UtmRow[] = [
     note: 'Gancho habilitado: transparencia sobre agentes de IA.',
   },
   {
-    channel: 'LinkedIn de Carlos · gancho 6 (seguridad básica)',
+    channel: 'LinkedIn de la persona responsable · gancho 6 (seguridad básica)',
     source: 'linkedin',
     medium: 'organic',
     campaign: 'seguridad_basica',
@@ -164,12 +164,12 @@ export const UTM_TABLE: readonly UtmRow[] = [
     note: 'Enlace en el primer comentario.',
   },
   {
-    channel: 'Mensaje de Carlos a un contacto',
+    channel: 'Mensaje de la persona responsable a un contacto',
     source: 'contacto',
     medium: 'outreach',
     campaign: 'gmail_a_dominio',
     content: 'mensaje_a',
-    note: 'Solo a contactos que Carlos nombra; el agente no envía.',
+    note: 'Solo a contactos que nombra la persona responsable; el agente no envía.',
   },
   {
     channel: 'Invitación a entrevista',

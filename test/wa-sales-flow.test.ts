@@ -583,13 +583,13 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
           ],
           step(say('¿Con factura o sin factura? Y pásame tu correo para la confirmación, por favor.')),
           step(
-            say('Anoto: sin factura, correo ana.perez@gmail.com y este número de WhatsApp. ¿Es correcto?'),
+            say('Anoto: sin factura, correo ana.perez@example.com y este número de WhatsApp. ¿Es correcto?'),
           ),
           () => [call('set_billing_details', { order_id: order().order_id, invoice_requested: false })],
           () => [
             call('set_contact_details', {
               order_id: order().order_id,
-              contact_email: 'ana.perez@gmail.com',
+              contact_email: 'ana.perez@example.com',
               use_whatsapp_number: true,
               customer_confirmed: true,
             }),
@@ -629,7 +629,7 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
       'Sí, acepto',
       'admin@miempresa.com, Ana Pérez',
       'Sí, es correcto',
-      'Sin factura. Mi correo es ana.perez@gmail.com',
+      'Sin factura. Mi correo es ana.perez@example.com',
       'Sí',
     ];
     const actors: string[][] = [];
@@ -675,7 +675,7 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
       termsAccepted: true,
       state: 'charge_issued',
       billing: { invoice: false },
-      contactEmail: 'ana.perez@gmail.com',
+      contactEmail: 'ana.perez@example.com',
     });
   });
 });

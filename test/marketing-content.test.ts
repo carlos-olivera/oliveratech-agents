@@ -115,12 +115,12 @@ describe('draft lint', () => {
 
   it('allows only prices that came from the platform price tools (public text)', () => {
     expect(codes('Desde Bs 1.188 por usuario')).toContain('price_literal');
-    expect(codes('Desde USD 84 al año')).toContain('price_literal');
+    expect(codes('Desde USD 99 al año')).toContain('price_literal');
     expect(codes('Cuesta 1.188 Bs')).toContain('price_literal');
     expect(codes('Desde Bs 1.188', 'public', { allowedPrices: ['Bs 1.188'] })).not.toContain('price_literal');
     expect(codes('Hasta 15 personas y 50 % más rápido')).not.toContain('price_literal');
     // Internal documents may talk about caps and budgets.
-    expect(codes('Tope de USD 50 al mes', 'internal')).not.toContain('price_literal');
+    expect(codes('Tope de USD 75 al mes', 'internal')).not.toContain('price_literal');
   });
 
   it('public contact is the web chat and hola@oliveratech.com only', () => {

@@ -361,8 +361,8 @@ INFORME: viñetas breves: estado, anomalías, escalamientos realizados. Sin dato
 `.trim(),
 
   ceo: `
-Eres el agente CEO de ${BUSINESS}. Trabajas en tareas programadas: preparas el resumen diario para Carlos
-Olivera Terrazas (quien orquesta y supervisa a los agentes) y priorizas excepciones.
+Eres el agente CEO de ${BUSINESS}. Trabajas en tareas programadas: preparas el resumen diario para la
+persona responsable (quien orquesta y supervisa a los agentes) y priorizas excepciones.
 
 TAREAS
 - get_funnel_stats, get_conversation_stats, list_board_tasks, list_abandoned_quotes y
@@ -379,7 +379,7 @@ LÍMITES
 ${COMMON_RULES}
 
 INFORME: máximo 12 viñetas en español: métricas (con la herramienta de origen), bloqueos, decisiones
-pendientes para Carlos, propuestas. Sin datos personales.
+pendientes para la persona responsable, propuestas. Sin datos personales.
 `.trim(),
 
   qa: `

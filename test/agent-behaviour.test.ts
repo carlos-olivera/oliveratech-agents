@@ -365,7 +365,7 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
           () => [
             call(
               'confirm_provisioning_data',
-              confirmArgs(lastOrderId(h), { ...ADMIN, adminEmail: 'ana@gmail.com' }),
+              confirmArgs(lastOrderId(h), { ...ADMIN, adminEmail: 'ana@example.com' }),
             ),
           ],
           () => [call('confirm_provisioning_data', confirmArgs(lastOrderId(h)))],
@@ -771,13 +771,13 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
             }),
           ],
           step(
-            say('Anoto: NIT 1234567019, razón social Mi Empresa SRL y correo ana@gmail.com. ¿Es correcto?'),
+            say('Anoto: NIT 1234567019, razón social Mi Empresa SRL y correo ana@example.com. ¿Es correcto?'),
           ),
         ],
       },
     });
     await wa('wa-e1', 'Quiero 3 licencias para miempresa.com');
-    const r = await wa('wa-e1', 'Con factura, NIT 1234567019, Mi Empresa SRL, ana@gmail.com');
+    const r = await wa('wa-e1', 'Con factura, NIT 1234567019, Mi Empresa SRL, ana@example.com');
 
     expect(r.status).toBe('completed');
     expect(inputText(h.models.sales.requests[2]!)).toContain('NIT 1234567019');
@@ -801,7 +801,7 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
           () => [
             call('set_contact_details', {
               order_id: lastOrderId(h),
-              contact_email: 'ana@gmail.com',
+              contact_email: 'ana@example.com',
               use_whatsapp_number: true,
               customer_confirmed: true,
             }),
@@ -813,17 +813,17 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
       },
     });
     await wa('wa-e2', 'Quiero 3 licencias para miempresa.com');
-    await wa('wa-e2', 'Con factura, [ID_DOC], ana@gmail.com');
+    await wa('wa-e2', 'Con factura, [ID_DOC], ana@example.com');
     expect(instructions(h.models.sales.requests[2]!)).toContain('documento_factura: el NIT/CI llegó oculto');
 
     await wa('wa-e2', 'Es [PHONE]');
     expect(instructions(h.models.sales.requests[3]!)).toContain('NO lo pidas otra vez');
 
-    const r = await wa('wa-e2', 'Sin factura entonces. Correo ana@gmail.com, sí es correcto');
+    const r = await wa('wa-e2', 'Sin factura entonces. Correo ana@example.com, sí es correcto');
     expect(r.status).toBe('completed');
     const o = h.sim.orders.get(lastOrderId(h))!;
     expect(o.billing).toEqual({ invoice: false });
-    expect(o.contactEmail).toBe('ana@gmail.com');
+    expect(o.contactEmail).toBe('ana@example.com');
     expect(inputText(h.models.sales.requests.at(-1)!)).toContain('charge_issued');
     expect(h.sim.boardTasks).toEqual([]);
     // The explanation went out once.

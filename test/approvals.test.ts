@@ -117,7 +117,7 @@ describe('approval interruption → persisted → approve/reject → resume', ()
       approvals: store,
       scripts: { attention: [step(say('Listo, el mensaje quedó registrado.'))] },
     });
-    const done = await h2.orchestrator.resolveApproval(r.approvalId!, { approve: true, by: 'carlos' });
+    const done = await h2.orchestrator.resolveApproval(r.approvalId!, { approve: true, by: 'owner' });
     expect(done).toMatchObject({ status: 'completed', agent: 'attention' });
     expect(h2.sim.outbox).toHaveLength(1);
     expect(h2.sim.calls.find((c) => c.tool === 'send_message')?.args).toMatchObject({
@@ -125,12 +125,12 @@ describe('approval interruption → persisted → approve/reject → resume', ()
     });
     expect(await store.get(r.approvalId!)).toMatchObject({
       status: 'approved',
-      decidedBy: 'carlos',
+      decidedBy: 'owner',
       state: '',
     });
     expect((await h2.conversations.get('a-1'))?.lastAgent).toBe('attention');
     await expect(
-      h2.orchestrator.resolveApproval(r.approvalId!, { approve: true, by: 'carlos' }),
+      h2.orchestrator.resolveApproval(r.approvalId!, { approve: true, by: 'owner' }),
     ).rejects.toThrow(/already/);
   });
 
@@ -148,7 +148,7 @@ describe('approval interruption → persisted → approve/reject → resume', ()
     });
     const done = await h.orchestrator.resolveApproval(r.approvalId!, {
       approve: false,
-      by: 'carlos',
+      by: 'owner',
       note: 'no',
     });
     expect(done.status).toBe('completed');

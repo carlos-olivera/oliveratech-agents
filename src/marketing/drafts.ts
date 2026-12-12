@@ -8,7 +8,7 @@ import { hasErrors, type LintIssue } from './lint.js';
  * and NOTHING else. There is no tool, job or code path that posts, sends or spends: a human reads the
  * draft, publishes or sends it from their own account, and approves it with `pnpm marketing approve`.
  * Files: <OT_DATA_DIR>/marketing/drafts/<id>.json (0600, atomic writes). No customer data: contact
- * names are never stored (templates use {{placeholders}} that Carlos fills in).
+ * names are never stored (templates use {{placeholders}} that a human fills in).
  */
 
 export const DRAFT_KINDS = [

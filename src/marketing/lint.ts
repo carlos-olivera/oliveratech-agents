@@ -3,7 +3,7 @@ import { checkUtmLink } from './utm.js';
 
 /**
  * Deterministic lint for every draft the marketing cycle produces. A draft with an `error` cannot be
- * approved. It encodes the brief's limits: no ElevenLabs grant / Kaia Pay, Google brand rules, no prices
+ * approved. It encodes the copy rules: no third-party vendors (ElevenLabs) / Kaia Pay, Google brand rules, no prices
  * that did not come from the platform price tools, contact = web chat + hola@oliveratech.com only, UTM on
  * every link, and Google Ads asset length limits.
  */
@@ -15,7 +15,7 @@ export interface LintIssue {
   message: string;
 }
 
-/** `public`: text a customer or the market sees. `internal`: scripts and reports for Carlos. */
+/** `public`: text a customer or the market sees. `internal`: scripts and reports for the human approver. */
 export type Audience = 'public' | 'internal';
 
 export interface LintOptions {
@@ -30,7 +30,11 @@ const err = (code: string, message: string): LintIssue => ({ code, severity: 'er
 const warn = (code: string, message: string): LintIssue => ({ code, severity: 'warning', message });
 
 const FORBIDDEN_EVERYWHERE: Array<[RegExp, string, string]> = [
-  [/eleven\s?labs/i, 'forbidden_elevenlabs', 'Never mention ElevenLabs or its grant.'],
+  [
+    /eleven\s?labs/i,
+    'forbidden_elevenlabs',
+    'Do not name third-party vendors (ElevenLabs) in marketing copy.',
+  ],
   [
     /kaia/i,
     'forbidden_kaia',
@@ -86,7 +90,7 @@ export function lintText(text: string, o: LintOptions): LintIssue[] {
       issues.push(
         warn(
           'phrase_needs_approval',
-          '"Revendedor independiente" is used only if Carlos approves this exact text (and the landing page says it).',
+          '"Revendedor independiente" is used only if the owner approves this exact text (and the landing page says it).',
         ),
       );
     if (o.requireBrandNotice && /Google Workspace/.test(text) && !text.includes(BRAND_NOTICE))
