@@ -210,7 +210,29 @@ const LINK_ANNOUNCE_RES: readonly RegExp[] = [
   ),
   /(?<![\p{L}\p{N}])(?:enlace|link|url)\s*:/iu,
   /<\s*(?:url|enlace|link)[^>]*>|\[\s*(?:url|enlace|link)[^\]]*\]|\{\s*(?:url|enlace|link)[^}]*\}/i,
+  // The handoff copy itself ("el enlace es personal, vale 24 horas y se usa una vez") without the URL.
+  W('(?:enlace|link)\\s+(?:es\\s+)?personal'),
+  W('(?:enlace|link)[^.\\n]{0,60}(?:24\\s*h(?:oras|s)?|se\\s+usa\\s+una\\s+(?:sola\\s+)?vez)'),
+  W('(?:sigamos|continuemos|seguimos)\\s+(?:por|en)\\s+la\\s+(?:web|p[aá]gina)'),
 ];
+
+/**
+ * Template placeholders that must never reach a customer, whatever they say around them: "{{url}}",
+ * "{url}", "<url>", "[enlace]", "URL_AQUI", "enlace pendiente"…
+ */
+const PLACEHOLDER_RES: readonly RegExp[] = [
+  /\{\{[^{}\n]{0,40}\}\}/,
+  /\{\s*[A-Za-z_][\w ]{0,30}\}/,
+  /<\s*(?:url|enlace|link|[a-z]+_[a-z_]+)\s*>/i,
+  /\[\s*(?:url|enlace|link|aqu[ií][^\]]{0,20})[^\]]{0,30}\]/i,
+  /\b(?:URL|LINK|ENLACE)_[A-Z_]+\b/,
+  W('(?:enlace|link|url)\\s+(?:pendiente|por\\s+generar|aqu[ií])'),
+];
+
+/** First template placeholder found in an outgoing text (null if none). */
+export function templatePlaceholder(text: string): string | null {
+  return PLACEHOLDER_RES.map((re) => re.exec(text)).find((m) => m)?.[0] ?? null;
+}
 
 const URL_IN_TEXT_RE = /https?:\/\/[^\s<>()"'«»]+/gi;
 
@@ -225,8 +247,11 @@ export function handoffUrlsInEvidence(evidence: readonly ToolEvidence[]): string
 }
 
 export interface HandoffLinkViolation {
-  /** announced = link wording without the real URL; foreign_url = a handoff-shaped URL no tool returned. */
-  kind: 'announced_without_url' | 'foreign_handoff_url';
+  /**
+   * announced = link wording without the real URL; foreign_url = a handoff-shaped URL no tool returned;
+   * placeholder = a template placeholder ("{{url}}", "<url>", "[enlace]"…), blocked even next to a real URL.
+   */
+  kind: 'announced_without_url' | 'foreign_handoff_url' | 'placeholder';
   text: string;
 }
 
@@ -238,6 +263,8 @@ export interface HandoffLinkViolation {
 export function unbackedHandoffLink(text: string, evidence: readonly ToolEvidence[]): HandoffLinkViolation[] {
   const real = handoffUrlsInEvidence(evidence);
   const out: HandoffLinkViolation[] = [];
+  const placeholder = templatePlaceholder(text);
+  if (placeholder) out.push({ kind: 'placeholder', text: placeholder });
   const carriesRealUrl = handoffLinkInEvidence(evidence) && real.some((u) => text.includes(u));
   if (!carriesRealUrl) {
     const hit = LINK_ANNOUNCE_RES.map((re) => re.exec(text)).find((m) => m);
@@ -248,4 +275,53 @@ export function unbackedHandoffLink(text: string, evidence: readonly ToolEvidenc
     if (HANDOFF_URL_RE.test(url) && !real.includes(url)) out.push({ kind: 'foreign_handoff_url', text: url });
   }
   return out;
+}
+
+/** A reply that carries one of the URLs create_handoff_link returned in this run. */
+export function carriesHandoffUrl(text: string, evidence: readonly ToolEvidence[]): boolean {
+  return handoffUrlsInEvidence(evidence).some((u) => text.includes(u));
+}
+
+/** create_handoff_link was called in this run and failed (the agent may then offer to continue here). */
+export function handoffLinkFailedInEvidence(evidence: readonly ToolEvidence[]): boolean {
+  return evidence.some((e) => e.tool === HANDOFF_TOOL && /"ok"\s*:\s*false/.test(e.text));
+}
+
+// ------------------------------------------------------------------ "una persona continuará" claims
+
+/**
+ * Statements that a human now owns the conversation ("una persona del equipo continuará contigo", "dejé tu
+ * cotización en revisión"). Offers and questions ("¿quieres que lo revise una persona?") are not claims.
+ */
+const HUMAN_CLAIM_RES: readonly RegExp[] = [
+  W(
+    '(?:una|otra)\\s+persona(?:\\s+(?:del|de\\s+nuestro)\\s+equipo)?\\s+(?:continuar[aá]|seguir[aá]|te\\s+(?:contactar[aá]|escribir[aá]|atender[aá]|llamar[aá]|responder[aá]|ayudar[aá])|(?:lo|la|los|las)?\\s*revisar[aá]|est[aá]\\s+revisando|se\\s+(?:comunicar[aá]|pondr[aá]))',
+  ),
+  W(
+    '(?:el|nuestro)\\s+equipo\\s+(?:te\\s+)?(?:continuar[aá]|contactar[aá]|escribir[aá]|revisar[aá]|est[aá]\\s+revisando|se\\s+(?:comunicar[aá]|pondr[aá]))',
+  ),
+  W('(?:dej[eé]|qued[oó]|queda|est[aá]|pas[eé]|envi[eé]|puse)[^.?!\\n]{0,50}en\\s+revisi[oó]n'),
+  W(
+    '(?:escal[eé]|deriv[eé]|pas[eé]|transfer[ií])\\s+(?:tu|su|la)\\s+(?:caso|consulta|solicitud|cotizaci[oó]n|conversaci[oó]n|pedido)\\s+(?:a|con)\\s+(?:una\\s+persona|el\\s+equipo|un\\s+asesor)',
+  ),
+];
+
+/** Tool results that make a human hand-over true: a real escalation, an awaiting_human state, an escalated case. */
+export function humanHandoverInEvidence(evidence: readonly ToolEvidence[]): boolean {
+  return evidence.some(
+    (e) =>
+      (e.tool === 'escalate_to_human' && !/"ok"\s*:\s*false/.test(e.text)) ||
+      /awaiting_human|pending_approval|draft_for_approval/.test(e.text) ||
+      (e.tool === 'open_case' && /"escalated"\s*:\s*true/.test(e.text)),
+  );
+}
+
+/** "Una persona continuará / en revisión" said without a tool result that makes it true (null if fine). */
+export function unbackedHumanHandover(text: string, evidence: readonly ToolEvidence[]): string | null {
+  const hit = HUMAN_CLAIM_RES.map((re) => re.exec(text)).find((m) => m);
+  if (!hit || humanHandoverInEvidence(evidence)) return null;
+  // The platform's own customer_message (e.g. a payment "en revisión") may be repeated word for word.
+  const phrase = hit[0].toLowerCase();
+  if (evidence.some((e) => e.text.toLowerCase().includes(phrase))) return null;
+  return hit[0];
 }

@@ -136,6 +136,12 @@ interface SimOrder {
   quote_id: string;
   /** Set by confirm_provisioning_data: the Workspace administrator to create. */
   admin?: { email: string; firstName: string; lastName: string };
+  /** Set by accept_quote_terms. */
+  termsAccepted?: boolean;
+  /** Set by set_billing_details: invoice document or "sin factura". */
+  billing?: { invoice: boolean; documentNumber?: string; legalName?: string };
+  /** Set by set_contact_details. */
+  contactEmail?: string;
 }
 
 /** Administrator fields the platform requires (OT_RC_ADMIN_SETUP_ENABLED=true), with their customer-facing label. */
@@ -283,6 +289,8 @@ export class SimulatedPlatform {
   readonly threads = new Map<string, SimThread>();
   readonly handled: Array<{ work_item_id: string; note: string }> = [];
   readonly handoffs: SimHandoff[] = [];
+  /** record_conversation_outcome calls (intent / outcome), to assert how a conversation was closed. */
+  readonly outcomes: Array<Record<string, unknown>> = [];
   /** get_channel_usage result (tests replace it to simulate alarms). */
   channelUsage: Record<string, unknown> = sampleChannelUsage();
   /** get_acquisition_funnel result (tests replace it). */
@@ -305,6 +313,21 @@ export class SimulatedPlatform {
   private nowIso(): string {
     if (this.opts.now) return this.opts.now().toISOString();
     return new Date(Date.UTC(2026, 11, 6, 12, 0, 0) + ++this.tick * 1000).toISOString();
+  }
+
+  /**
+   * Test helper: what the customer actually received on a thread (the WhatsApp ledger): bodies of auto-sent
+   * send_message calls, in order.
+   */
+  delivered(threadId: string): string[] {
+    return (this.threads.get(threadId)?.messages ?? [])
+      .filter((m) => m.direction === 'outbound' && m.text !== null)
+      .map((m) => m.text!);
+  }
+
+  /** Test helper: tool names called on the platform, in order (optionally for one role). */
+  toolOrder(role?: LlmRole): string[] {
+    return this.calls.filter((c) => !role || c.role === role).map((c) => c.tool);
   }
 
   /** Test/demo helper: what the channel bridge does when a verified customer message arrives. */
@@ -510,17 +533,39 @@ export class SimulatedPlatform {
       }
       case 'get_billing_details':
         return { order_id: str('order_id'), billing: null };
+      case 'accept_quote_terms': {
+        const o =
+          this.orders.get(str('order_id')) ??
+          [...this.orders.values()].find((x) => x.quote_id === str('quote_id'));
+        if (!o) throw new SimToolError('not_found', 'Quote not found');
+        o.termsAccepted = true;
+        return { ok: true, order_id: o.order_id, quote_id: o.quote_id, accepted: true };
+      }
       case 'set_billing_details': {
         const sinFactura = a.invoice_requested === false;
+        // Like the platform: a redaction marker is never a document number.
+        if (!sinFactura && /\[[A-Z_]+\]/.test(str('document_number')))
+          throw new SimToolError('nit_invalid', 'Document number is a redaction marker');
         if (!sinFactura && (!str('document_number') || !str('legal_name')))
           throw new SimToolError('datos_facturacion_incompletos');
+        const o = this.orders.get(str('order_id'));
+        if (o)
+          o.billing = sinFactura
+            ? { invoice: false }
+            : { invoice: true, documentNumber: str('document_number'), legalName: str('legal_name') };
         return { ok: true, order_id: str('order_id'), sin_factura: sinFactura };
       }
       case 'accept_activation_notice':
         return { ok: true, order_id: str('order_id'), accepted: a.accepted === true };
-      case 'set_contact_details':
+      case 'set_contact_details': {
         if (!str('contact_email')) throw new SimToolError('datos_contacto_faltantes');
+        const o = this.orders.get(str('order_id'));
+        if (o) o.contactEmail = str('contact_email');
         return { status: 'saved', contact: { email_masked: 'c***@example.com', phone_source: 'whatsapp' } };
+      }
+      case 'record_conversation_outcome':
+        this.outcomes.push({ ...a });
+        return { ok: true, recorded: true };
       case 'open_case':
         return {
           case_id: this.id('case'),

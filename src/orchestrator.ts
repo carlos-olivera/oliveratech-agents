@@ -21,7 +21,15 @@ import {
   type OrchestratorContext,
 } from './agents/context.js';
 import { buildCustomerGraph, buildSupervisoryAgent, type OtAgent } from './agents/graph.js';
-import { handoffLinkInEvidence } from './agents/handoff.js';
+import { HANDOFF_TOOL, handoffLinkInEvidence, safeHandoffUrl } from './agents/handoff.js';
+import {
+  billingDocRedactedBefore,
+  billingDocRequested,
+  decideWaRoute,
+  linkDeliveredInHistory,
+  linkFailedInHistory,
+  REDACTION_MARKER_RE,
+} from './agents/routing.js';
 import { BudgetedModel, findBudgetError, withRunBudget, type UsageStore } from './budget/budget.js';
 import type { Config } from './config/env.js';
 import { isLlmRole, LLM_ROLES, type LlmRole } from './config/roles.js';
@@ -45,7 +53,10 @@ export const REPLIES = {
   /** WhatsApp: the agent announced a web link twice without the real URL; nobody is escalated for this. */
   handoffLinkUnavailable:
     'Disculpa, en este momento no pude generar el enlace a la web. Sigo atendiéndote por aquí por WhatsApp: ¿seguimos?',
-} as const;
+  /** WhatsApp: purchase intent, the agent did not send the link twice; CODE created it (real URL only). */
+  handoffLinkOffer: (url: string) =>
+    `Para cotizar y confirmar tus datos con seguridad, sigue aquí: ${url} (el enlace es personal, vale 24 horas y se usa una vez). Si prefieres, también te atiendo por aquí.`,
+};
 
 /** Re-prompt (written by code) after a reply announced a web link without the URL create_handoff_link returned. */
 export const HANDOFF_LINK_CORRECTION =
@@ -54,6 +65,29 @@ export const HANDOFF_LINK_CORRECTION =
   'ahora (thread_id del contexto) y pega la url que devuelva. Nunca escribas un marcador ni prometas que el ' +
   'sistema enviará el enlace. Si la herramienta falla o no está disponible, di en una línea que no pudiste ' +
   'generar el enlace y ofrece seguir por WhatsApp. Responde ahora al cliente.';
+
+/** Re-prompt after a WhatsApp reply with purchase intent that did not carry the web link (waRoute offer_link*). */
+export const HANDOFF_LINK_FIRST_CORRECTION =
+  'NOTA DEL SISTEMA: tu respuesta anterior NO se envió. En WhatsApp, con intención de compra (o si el cliente ' +
+  'prefiere seguir por aquí y aún no recibió el enlace), el enlace a la web va PRIMERO: llama ' +
+  'create_handoff_link (thread_id del contexto) y responde en una o dos líneas con la url EXACTA que devuelva, ' +
+  'diciendo que si prefiere seguimos por aquí. Como mucho una pregunta corta; no preguntes usuarios, plan, plazo ' +
+  'ni precios. Si la herramienta falla, di que no pudiste generar el enlace y ofrece seguir por WhatsApp.';
+
+/** Re-prompt after a reply that said a person would continue without a real escalation. */
+export const HUMAN_CLAIM_CORRECTION =
+  'NOTA DEL SISTEMA: tu respuesta anterior NO se envió porque decía que una persona del equipo continuará o ' +
+  'que algo quedó en revisión, y no llamaste escalate_to_human. No es así: sigue tú el proceso con el ' +
+  'siguiente paso (pide en un solo mensaje los datos que falten). Llama escalate_to_human solo si hay un motivo ' +
+  'real de las reglas (descuentos, reembolsos, temas legales, el cliente pide una persona). Responde ahora.';
+
+/** Guardrails answered with one re-prompt (tool results kept, blocked reply removed) instead of a human. */
+const RETRY_CORRECTIONS: Readonly<Record<string, string>> = {
+  [GUARDRAIL.handoffLinkRequiresTool]: HANDOFF_LINK_CORRECTION,
+  [GUARDRAIL.handoffLinkFirst]: HANDOFF_LINK_FIRST_CORRECTION,
+  [GUARDRAIL.humanHandoverRequiresEscalation]: HUMAN_CLAIM_CORRECTION,
+};
+const CORRECTION_TEXTS = new Set(Object.values(RETRY_CORRECTIONS));
 
 /** History of a blocked run without its blocked final reply(ies), so a retry does not see or keep it. */
 function withoutTrailingReply(history: AgentInputItem[]): AgentInputItem[] {
@@ -206,6 +240,24 @@ export class Orchestrator {
     }
   }
 
+  /** WhatsApp web link created by CODE (attention's connection, reason=purchase); null if it failed. */
+  private async codeHandoffLink(ctx: OrchestratorContext): Promise<string | null> {
+    if (!ctx.threadId || !this.hasTool('attention', HANDOFF_TOOL)) return null;
+    try {
+      const data = unwrapToolResult(
+        HANDOFF_TOOL,
+        await this.callTool('attention', HANDOFF_TOOL, { thread_id: ctx.threadId, reason: 'purchase' }),
+      );
+      return safeHandoffUrl(data.url);
+    } catch (e) {
+      this.d.logger.warn('code handoff link failed', {
+        conversationId: ctx.conversationId,
+        err: e instanceof PlatformToolError ? e.message : (e as Error).name,
+      });
+      return null;
+    }
+  }
+
   /** Deterministic tool call by CODE through a role's own connection (never chosen by a model). */
   async callTool(role: LlmRole, tool: string, args: Record<string, unknown>): Promise<unknown> {
     const conn = this.d.connections[role];
@@ -260,11 +312,31 @@ export class Orchestrator {
 
     const graph = this.customerGraph();
     const record = await this.d.conversations.get(ctx.conversationId);
-    ctx.knownOrderIds = orderIdsFromHistory(record?.history ?? []);
-    const startName = record?.lastAgent && record.lastAgent in graph.agents ? record.lastAgent : 'attention';
+    const past = record?.history ?? [];
+    ctx.knownOrderIds = orderIdsFromHistory(past);
+    let startName = record?.lastAgent && record.lastAgent in graph.agents ? record.lastAgent : 'attention';
+    if (ctx.channel === 'whatsapp') {
+      // Deterministic routing (agents/routing.ts): link first on purchase intent, sales after a decline.
+      ctx.waRoute = decideWaRoute({
+        startAgent: startName,
+        linkAvailable: this.hasTool('attention', HANDOFF_TOOL) && !!ctx.threadId,
+        linkDelivered: ctx.handoffLinkRecent === true || linkDeliveredInHistory(past),
+        linkFailed: linkFailedInHistory(past),
+        text: input.text,
+      });
+      if (ctx.waRoute === 'sales_after_decline') startName = 'sales';
+      if (ctx.waRoute) log.info('whatsapp route', { conversationId: ctx.conversationId, route: ctx.waRoute });
+    }
     const start = graph.agents[startName as keyof typeof graph.agents];
-    const userItem: AgentInputItem = { role: 'user', content: minimizeForModel(input.text) };
-    const history = [...(record?.history ?? []), userItem];
+    // Sales asked for the invoice document: the NIT/CI in this answer is needed, so it is not minimized away.
+    const billingAnswer = startName === 'sales' && billingDocRequested(past);
+    const content = minimizeForModel(input.text, { keepDocumentNumbers: billingAnswer });
+    if (billingAnswer && REDACTION_MARKER_RE.test(content)) {
+      // The channel itself delivered it redacted: explain once, then never ask again (sales prompt).
+      ctx.billingDoc = billingDocRedactedBefore(past) ? 'redacted_again' : 'redacted';
+    }
+    const userItem: AgentInputItem = { role: 'user', content };
+    const history = [...past, userItem];
 
     const outcome = await this.execute(start, history, ctx, 'conversation');
     if (outcome.save) {
@@ -349,29 +421,39 @@ export class Orchestrator {
       if (e instanceof OutputGuardrailTripwireTriggered) {
         const name = e.result.guardrail.name;
         log.warn('output guardrail tripped', { guardrail: name, info: e.result.output.outputInfo, runId });
-        if (name === GUARDRAIL.handoffLinkRequiresTool) {
+        const correction = RETRY_CORRECTIONS[name];
+        const state = (e as { state?: RunState<OrchestratorContext, OtAgent> }).state;
+        if (correction && attempt === 0 && state) {
           // Not a money/status risk: re-prompt once with the run so far (tool results kept, no repeated
-          // side effects), then fall back to a fixed "seguimos por WhatsApp" reply. Never a human escalation.
-          const state = (e as { state?: RunState<OrchestratorContext, OtAgent> }).state;
-          if (attempt === 0 && state) {
-            const retryInput: AgentInputItem[] = [
-              ...withoutTrailingReply(state.history),
-              { role: 'system', content: HANDOFF_LINK_CORRECTION },
-            ];
-            const retried = await this.execute(
-              state.currentAgent ?? start,
-              retryInput,
-              effectiveCtx,
-              kind,
-              1,
+          // side effects, blocked reply removed).
+          const retryInput: AgentInputItem[] = [
+            ...withoutTrailingReply(state.history),
+            { role: 'system', content: correction },
+          ];
+          const retried = await this.execute(state.currentAgent ?? start, retryInput, effectiveCtx, kind, 1);
+          if (retried.save) {
+            retried.save.history = retried.save.history.filter(
+              (i) => !('role' in i && i.role === 'system' && CORRECTION_TEXTS.has(i.content as string)),
             );
-            if (retried.save) {
-              retried.save.history = retried.save.history.filter(
-                (i) => !('role' in i && i.role === 'system' && i.content === HANDOFF_LINK_CORRECTION),
-              );
-            }
-            return retried;
           }
+          return retried;
+        }
+        if (name === GUARDRAIL.handoffLinkFirst) {
+          // Still no link after the re-prompt: CODE creates it and sends the fixed copy (never a human).
+          const url = await this.codeHandoffLink(effectiveCtx);
+          return {
+            result: {
+              status: 'completed',
+              reply: url ? REPLIES.handoffLinkOffer(url) : REPLIES.handoffLinkUnavailable,
+              agent: 'attention',
+              detail: name,
+              ...(url ? { handoffLinkSent: true } : {}),
+            },
+            save: null,
+          };
+        }
+        if (name === GUARDRAIL.handoffLinkRequiresTool) {
+          // Fixed "seguimos por WhatsApp" reply. Never a human escalation.
           return {
             result: {
               status: 'completed',

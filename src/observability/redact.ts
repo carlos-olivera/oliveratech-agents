@@ -34,6 +34,8 @@ const PHONE_RE =
  * Identity document / tax numbers written with a label (CI, NIT, DNI, pasaporte…), e.g. "CI 1234567 LP".
  * Labelled on purpose: bare digit runs are also caught by PHONE_RE.
  */
+/** Phone numbers with an explicit +country code (kept out of the model even while a NIT is expected). */
+const INTL_PHONE_RE = /(?<![\w+])\+\d{1,3}[\s.-]?\d(?:[\s.-]?\d){6,13}(?!\w)/g;
 const ID_DOC_RE =
   /\b(?:C\.?\s?I\.?|NIT|DNI|RUC|CUIT|RUT|CURP|pasaporte|passport|c[eé]dula(?: de identidad)?)\s*(?:n(?:ro|°|º)?\.?\s*)?[:#]?\s*[A-Z0-9][A-Z0-9.-]{4,19}(?:\s?-?\s?(?:LP|CB|SC|OR|PT|CH|TJ|BE|PD|[0-9][A-Z]))?\b/gi;
 
@@ -69,13 +71,18 @@ export function redactText(text: string): string {
 }
 
 /**
- * Data minimization for what reaches the model: phone numbers and identity documents are never needed
- * to sell or support (the channel bridge already identifies the lead). Emails are kept because the
+ * Data minimization for what reaches the model: phone numbers and identity documents are not needed to
+ * sell or support (the channel bridge already identifies the lead), except the NIT/CI of the invoice right
+ * after sales asked for it (`keepDocumentNumbers`, decided by the orchestrator from the conversation). Emails are kept because the
  * customer may need to state and confirm an administrator email for provisioning. Secrets are not
  * touched here: the input guardrail must see them to stop the run before any model call.
  */
-export function minimizeForModel(text: string): string {
-  return redactPii(text, { emails: false });
+export function minimizeForModel(text: string, opts: { keepDocumentNumbers?: boolean } = {}): string {
+  if (!opts.keepDocumentNumbers) return redactPii(text, { emails: false });
+  // Sales just asked for the invoice NIT/CI: that number (labelled or bare, which PHONE_RE would also take) is
+  // the data the sale needs. Only international-format phone numbers are still removed. Logs keep redacting
+  // everything (redactText).
+  return text.replace(reset(INTL_PHONE_RE), REDACTED.phone);
 }
 
 const SENSITIVE_KEY_RE = /authorization|token|secret|password|api[_-]?key|cookie|handle|phone|email/i;
