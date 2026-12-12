@@ -1,4 +1,5 @@
 import type { ToolEvidence } from '../agents/context.js';
+import { HANDOFF_TOOL, HANDOFF_URL_RE, handoffLinkInEvidence } from '../agents/handoff.js';
 
 /**
  * Pure detectors used by the output guardrails. They are heuristics tuned to fail towards "ask a
@@ -184,6 +185,67 @@ export function unprovenStatusClaims(
   }
   if (!provenActive(evidence)) {
     for (const t of affirmedClaims(text, ACTIVE_CLAIM_RE)) out.push({ claim: 'active', text: t });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ web handoff link (WhatsApp)
+
+/** Letter-aware word edges: `\b` treats "_" as a letter and "í" as a boundary ("_enlace_", "aquí:"). */
+const W = (body: string) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${body})(?![\\p{L}\\p{N}])`, 'iu');
+
+/** Wording that announces or hands over a web link ("sigue aquí", "enlace personal", "<url>", "link: …"). */
+const LINK_ANNOUNCE_RES: readonly RegExp[] = [
+  W('sigue\\s+(?:aqu[ií]|ac[aá])'),
+  W(
+    '(?:contin[uú]a|entra|ingresa|abre|toca|haz\\s+clic)\\s+(?:aqu[ií]|ac[aá]|en\\s+(?:este|el\\s+siguiente)\\s+(?:enlace|link))',
+  ),
+  W('(?:enlace|link)\\s+personal'),
+  W(
+    '(?:enlace|link)[^.\\n]{0,40}(?:compartir[aáé]|enviar[aáé]|mandar[aáé]|llegar[aá]|generar[aáé]|dar[aáé])',
+  ),
+  W('(?:compartir[aáé]|enviar[aáé]|mandar[aáé]|llegar[aá]|generar[aáé])[^.\\n]{0,30}(?:enlace|link)'),
+  W(
+    '(?:aqu[ií]\\s+(?:tienes|est[aá])|te\\s+dejo|te\\s+comparto|te\\s+env[ií]o|te\\s+mando)\\s+(?:el|tu|un|este)\\s+(?:enlace|link)(?!\\s+del?\\s+(?:pago|qr|cobro))',
+  ),
+  /(?<![\p{L}\p{N}])(?:enlace|link|url)\s*:/iu,
+  /<\s*(?:url|enlace|link)[^>]*>|\[\s*(?:url|enlace|link)[^\]]*\]|\{\s*(?:url|enlace|link)[^}]*\}/i,
+];
+
+const URL_IN_TEXT_RE = /https?:\/\/[^\s<>()"'«»]+/gi;
+
+/** URLs returned by create_handoff_link calls of this run. */
+export function handoffUrlsInEvidence(evidence: readonly ToolEvidence[]): string[] {
+  const urls: string[] = [];
+  for (const e of evidence) {
+    if (e.tool !== HANDOFF_TOOL) continue;
+    for (const m of e.text.matchAll(/"url"\s*:\s*"(https:\/\/[^"\s]+)"/g)) urls.push(m[1]!);
+  }
+  return urls;
+}
+
+export interface HandoffLinkViolation {
+  /** announced = link wording without the real URL; foreign_url = a handoff-shaped URL no tool returned. */
+  kind: 'announced_without_url' | 'foreign_handoff_url';
+  text: string;
+}
+
+/**
+ * A WhatsApp reply may only talk about "the link" when it carries the exact URL that create_handoff_link
+ * returned in this run (handoffLinkInEvidence); a placeholder or a promise that "el sistema te lo
+ * compartirá" is a link the customer never gets.
+ */
+export function unbackedHandoffLink(text: string, evidence: readonly ToolEvidence[]): HandoffLinkViolation[] {
+  const real = handoffUrlsInEvidence(evidence);
+  const out: HandoffLinkViolation[] = [];
+  const carriesRealUrl = handoffLinkInEvidence(evidence) && real.some((u) => text.includes(u));
+  if (!carriesRealUrl) {
+    const hit = LINK_ANNOUNCE_RES.map((re) => re.exec(text)).find((m) => m);
+    if (hit) out.push({ kind: 'announced_without_url', text: hit[0] });
+  }
+  for (const m of text.matchAll(URL_IN_TEXT_RE)) {
+    const url = m[0].replace(/[.,;:!?]+$/, '');
+    if (HANDOFF_URL_RE.test(url) && !real.includes(url)) out.push({ kind: 'foreign_handoff_url', text: url });
   }
   return out;
 }

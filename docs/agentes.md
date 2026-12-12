@@ -64,12 +64,19 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
 
 - **Hace:** elegibilidad, cotización (`create_quote`), presentación y aceptación de condiciones, envío
   de la cotización por plantilla y luego, como pasos obligatorios y separados (mismo orden que el agente
-  web): (1) correo del administrador `@{dominio}` en un mensaje propio, leído de vuelta y registrado con
-  `confirm_provisioning_data`; (2) factura (NIT o CI y razón social, o sin factura) con
+  web): (1) datos del administrador en un mensaje propio y una sola pregunta: correo `@{dominio}`, nombre y
+  apellido, leídos de vuelta y registrados con `confirm_provisioning_data` (`domain`, `adminEmail`,
+  `adminFirstName`, `adminLastName`); ante `workspace_admin_data_missing` pide exactamente lo que dice
+  `error.details.customer_message` y reintenta, nunca escala; (2) factura (NIT o CI y razón social, o sin factura) con
   `set_billing_details`, solo después de que el cliente responde, y `accept_activation_notice` si la
   cotización es `pending_balance`; (3) cobro con `issue_charge` y QR por plantilla. Si el QR falla, sigue
   `error.details` (`customer_message`, `next_step`, `retryable`): reintenta con la misma cotización solo si el
   cliente acepta y escala solo si el cliente elige hablar con una persona.
+- **Orden obligatorio:** `check_eligibility` → `create_quote` → `accept_quote_terms` → `quote_summary` →
+  `confirm_provisioning_data` → `set_billing_details` → `set_contact_details` → `issue_charge`. Un `not_found`
+  de `confirm_provisioning_data` o `issue_charge` se recupera (revisa con `get_quote` / `get_order_status` o
+  vuelve a cotizar y reintenta), nunca se escala. Ver
+  [validación de argumentos](#validación-de-argumentos-y-orden-de-la-venta).
 - **Herramientas:** las de lectura de atención + `move_lead_stage`, `create_quote`, `get_quote`,
   `accept_quote_terms`, `issue_charge`, `confirm_provisioning_data`, `get_billing_details`,
   `set_billing_details`, `accept_activation_notice`, `list_abandoned_quotes`, `create_handoff_link`. Quien
@@ -152,6 +159,36 @@ la web con chat y panel de voz. El enlace es personal, de un solo uso y vale 24 
   y los audios reciben un texto fijo sin enlace. Nada falla.
 - El texto con el enlace nunca lleva teléfonos ni datos personales; la URL se copia tal como la devuelve la
   plataforma (el worker además valida que sea `https` antes de enviarla).
+- **El enlace solo existe si la herramienta lo devolvió.** El agente debe llamar `create_handoff_link` y pegar
+  la URL exacta; nunca un marcador («<url>», «[enlace]», «enlace personal que te compartirá el sistema») ni la
+  promesa de que llegará después. Un **guardrail de salida** (`handoff_link_requires_tool_url`, solo WhatsApp)
+  bloquea la respuesta que anuncia un enlace («sigue aquí», «enlace personal», «link: …», marcadores) sin la
+  URL que `create_handoff_link` devolvió en ese turno, o que trae una URL de enlace que ninguna herramienta
+  devolvió. Al saltar, el orquestador **reintenta una vez** (mismo run, con los resultados de herramientas ya
+  obtenidos y una nota del sistema); si vuelve a saltar, responde por código «Disculpa, en este momento no pude
+  generar el enlace a la web. Sigo atendiéndote por aquí por WhatsApp: ¿seguimos?». No escala a una persona.
+- **Si la herramienta falla** (p. ej. `rate_limited`) o no está disponible, el agente no menciona ningún
+  enlace: dice que no pudo generarlo, ofrece seguir por WhatsApp y, si el cliente quiere comprar, atención
+  transfiere a ventas.
+
+## Validación de argumentos y orden de la venta
+
+Errores vistos en pruebas reales por WhatsApp y cómo los evita el código (además del prompt):
+
+- **Argumentos de `check_eligibility` / `get_prices` / `create_quote`** (`src/mcp/normalize.ts`, en el wrapper
+  MCP, antes de llamar a la plataforma): el dominio se limpia (espacios, mayúsculas, `https://`, rutas, puerto,
+  punto final, `www.`, la parte de un correo antes de `@`) y se mueve a `facts.domain` si vino fuera;
+  `product_type` vacío pasa a `workspace` (el valor de la plataforma) y los alias (`Google Workspace`, `gsuite`)
+  también; en `get_prices` se quitan los campos que la plataforma no acepta y las cantidades en texto pasan a
+  número. Si falta el dominio o no es un dominio, la llamada no sale y el modelo recibe un error
+  `invalid_input` con el formato exacto: `{"product_type":"workspace","facts":{"domain":"miempresa.com"}}`.
+- **`confirm_provisioning_data` antes de cotizar:** un guardrail de entrada de herramienta
+  (`quote_before_provisioning`) la rechaza si el `order_id` no salió de un `create_quote`, `get_quote`,
+  `get_order_status`, `get_order` o `get_lead` exitoso de la conversación (este turno o el historial guardado).
+  El modelo recibe como resultado la instrucción de cotizar primero (o ubicar el pedido) y reintentar; nada
+  llega a la plataforma y no se escala.
+- **`not_found`:** el prompt de ventas obliga a recuperarse (revisar con `get_quote` / `get_order_status` o
+  volver a cotizar y reintentar) y prohíbe `escalate_to_human` por un `not_found`.
 
 ## Alarmas de uso de canales
 

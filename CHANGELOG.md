@@ -5,6 +5,43 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-11
+
+Fixes for WhatsApp agent behaviour seen in live sandbox runs. The approved policy is unchanged: on WhatsApp
+attention offers the web link first and transfers to sales only if the customer declines or prefers to stay.
+
+### Fixed
+
+- Web link placeholders: the prompt now requires calling `create_handoff_link` and pasting the exact URL (never
+  «<url>», «enlace personal que te compartirá el sistema» or a promise that the link comes later); on tool
+  failure the agent says the link could not be generated and offers to continue on WhatsApp. New WhatsApp-only
+  output guardrail `handoff_link_requires_tool_url` blocks a reply that announces a link without the URL
+  `create_handoff_link` returned in the run (or that carries a handoff URL no tool returned). On a trip the
+  orchestrator re-prompts once from the run state (tool results kept) and otherwise answers with a fixed
+  "seguimos por WhatsApp" text; it never escalates to a human for this.
+- `confirm_provisioning_data` before a quote: new tool input guardrail `quote_before_provisioning` refuses it
+  unless the `order_id` came from a successful `create_quote` / `get_quote` / `get_order_status` / `get_order` /
+  `get_lead` in the conversation (this run or the stored history); the model gets a "quote first, then retry"
+  tool result. The sales prompt has an explicit ordered checklist and a `not_found` recovery rule (re-check or
+  re-quote and retry; never `escalate_to_human` for `not_found`).
+- `invalid_input` on `check_eligibility` / `get_prices`: the MCP wrapper (`src/mcp/normalize.ts`) normalises
+  arguments before the platform call (domain: trim, lowercase, strip scheme / path / port / trailing dot /
+  `www.` / e-mail local part, moved into `facts.domain`; `product_type` defaults to `workspace`, aliases mapped;
+  `get_prices` keeps only platform keys; numeric strings coerced; same domain fixes for `create_quote`) and
+  answers locally with a clear `invalid_input` when the domain is missing or invalid. Prompts show the exact
+  argument shapes.
+- Simulated platform: `check_eligibility` validates its input like the platform's workspace product;
+  `confirm_provisioning_data` and `issue_charge` answer `not_found` for unknown orders / quotes.
+- Workspace administrator name (platform `OT_RC_ADMIN_SETUP_ENABLED=true`): the sales prompt (web and WhatsApp)
+  asks for the admin e-mail on the customer's domain AND first and last name in one question, reads them back
+  and sends `confirm_provisioning_data` with `values` / `read_back_values` = `domain`, `adminEmail`,
+  `adminFirstName`, `adminLastName`. On `workspace_admin_data_missing` (from `confirm_provisioning_data` or
+  `issue_charge`) the agent asks exactly for what `error.details.customer_message` says, word for word,
+  confirms and retries (same `quote_id` for the charge); never escalates for it. Support's prompt gets the same
+  keys and rule. The simulator now requires the four keys (`workspace_admin_data_missing` with
+  `details.customer_message`), checks the read-back and the e-mail domain, refuses `issue_charge` until the
+  admin data is confirmed, and returns `error.details` like the platform.
+
 ### Changed
 
 - WhatsApp `sales` prompt aligned with the web agent purchase flow, as separate mandatory steps: conditions →

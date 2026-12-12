@@ -85,7 +85,13 @@ sequenceDiagram
 Cada resultado de herramienta se guarda como **evidencia del run** (guardrail de salida de herramienta).
 Los guardrails de salida aceptan un monto, un plazo o un "pagado/activo" **solo si aparece en la
 evidencia** (y, para pagado/activo, solo si viene de `get_order_status` o `get_order`). Si un guardrail
-salta, el cliente recibe un texto seguro escrito por código y el caso se escala.
+salta, el cliente recibe un texto seguro escrito por código y el caso se escala (salvo el del enlace a la web
+en WhatsApp, que reintenta una vez y luego ofrece seguir por WhatsApp, sin escalar).
+
+Antes de llegar a la plataforma, el wrapper MCP (`src/mcp/normalize.ts`) normaliza los argumentos de
+`check_eligibility`, `get_prices` y `create_quote` (dominio, `product_type`) y rechaza con `invalid_input` lo
+que no se puede corregir; un guardrail de entrada de herramienta rechaza `confirm_provisioning_data` sin un
+pedido conocido (ver [agentes.md](agentes.md#validación-de-argumentos-y-orden-de-la-venta)).
 
 ## Estado en tiempo de ejecución
 
