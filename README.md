@@ -1,163 +1,159 @@
+<p align="center">
+  <img src="docs/assets/readme-banner.png" alt="oliveratech-agents — Seven AI agents, one MCP contract, a human board" width="100%">
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+  <a href="https://github.com/carlos-olivera/oliveratech-agents/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/carlos-olivera/oliveratech-agents/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/carlos-olivera/oliveratech-agents/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/carlos-olivera/oliveratech-agents?style=flat"></a>
+  <a href="https://github.com/carlos-olivera/oliveratech-agents/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22"><img alt="Good first issues" src="https://img.shields.io/github/issues/carlos-olivera/oliveratech-agents/good%20first%20issue"></a>
+  <a href="https://x.com/carlos_olivera"><img alt="X: @carlos_olivera" src="https://img.shields.io/badge/X-@carlos__olivera-000000?logo=x&logoColor=white"></a>
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.es.md">Español</a>
+</p>
+
 # oliveratech-agents
 
-> **English summary.** The agentic core of Olivera Tech, a small business (Google Workspace licenses for
-> customers in Bolivia, priced in Bs) **operated 100% by AI agents, orchestrated and supervised by Carlos
-> Olivera Terrazas**. This repository is the orchestrator, built on the OpenAI Agents SDK for TypeScript.
-> It runs every operation as an **MCP client** of
-> [oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform): one connection and one
-> bearer token per agent role, a client-side tool allow-list per role, human approval (SDK tool approval +
-> `RunState`) for risky messages, output guardrails against invented prices/deadlines and false
-> "paid/active" claims, per-agent budgets with a hard cut, and privacy-preserving logs and traces. Money,
-> charging, activation and ledger entries happen **only in platform code**; agents can only _request_.
-> WhatsApp handles quick questions; quoting, purchasing, long support and voice notes continue on the web
-> through one personal handoff link per conversation per 24 h, and a deterministic daily job turns the
-> platform's channel-usage alarms into the supervisor digest.
-> A long-running worker consumes the platform's messaging work queue and runs scheduled jobs; it ships
-> with a Dockerfile and Railway config ([docs/deployment.md](docs/deployment.md)). Tests run fully offline
-> (simulated MCP server + scripted model). MIT licensed.
+**The open-source agent layer of Olivera Tech: seven AI agents, one MCP contract, a human board.** Built
+on the [OpenAI Agents SDK for TypeScript](https://github.com/openai/openai-agents-js), this orchestrator runs
+a small business (Google Workspace licences for customers in Bolivia) as an **MCP client** of its sister
+platform. Each agent has its own bearer token and a closed tool list; money, charging and activation happen
+only in platform code; people approve whatever commits the business.
 
-Núcleo agéntico de **Olivera Tech**: un negocio pequeño (licencias de Google Workspace para clientes en
-Bolivia, con precios en Bs) **operado 100% por agentes de IA, orquestados y supervisados por Carlos Olivera
-Terrazas**.
+> **Pairs with [oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform) — the MCP server, CRM and money path these agents operate.**
 
-Este repositorio es el **orquestador**, construido con el
-[OpenAI Agents SDK para TypeScript](https://github.com/openai/openai-agents-js) (`@openai/agents`). Opera
-todo conectándose como **cliente MCP** al servidor de
-[oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform), que es el dueño del CRM,
-la base de conocimiento y el camino del dinero.
+## Why it's different
 
-## Ideas centrales
+|                                                     🧮 Deterministic money path                                                     |                                                                       🔐 Closed tool list per role                                                                        |                                                                 🧑‍⚖️ Human approvals                                                                 |                                                                ✂️ Budgets with a hard cut                                                                 |                                                       🕶️ Privacy-preserving logs                                                        |                                                                 🧪 Offline tests                                                                 |
+| :---------------------------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------------------: |
+| Prices, charges, activation and the ledger live in the **platform**. Agents can only _request_; no tool takes an amount or a state. | One identity and one token per agent. The platform serves only that role's tools, and the client filters again (defense in depth), so an agent never sees a foreign tool. | Risky messages pause the run (SDK tool approval + persisted `RunState`) until a person approves or rejects with `pnpm approvals`; then it resumes. | Per-run and per-day token/USD limits per role. Crossing one stops the run, hands the conversation to a human and logs it. Unknown model price = no start. | Logs and traces carry ids and counts, never message text or personal data; mandatory redaction and SDK tracing with sensitive data off. | A simulated platform and a scripted model run the whole suite without network or API keys: handoffs, guardrails, approvals, budgets, the worker. |
 
-1. **MCP es la única interfaz operativa.** No hay backoffice: agentes y canales son clientes del mismo
-   servidor MCP.
-2. **Un agente dueño por función**, por rol: `attention`, `sales`, `support` (camino del cliente) y
-   `ceo`, `finance_supervisor`, `marketing`, `qa` (supervisión, en tareas programadas). El rol
-   `channel_gateway` de la plataforma **no es un agente de IA**: es el puente determinista de los canales.
-3. **El dinero lo decide el código, nunca un LLM.** Los agentes solo _piden_ (`create_quote`,
-   `issue_charge`…); la plataforma valida, calcula y escribe. Ninguna herramienta recibe montos ni estados.
-4. **Nunca "pagado" ni "activo" sin prueba** de `get_order_status` (además, un guardrail de salida lo
-   bloquea).
-5. **Personas en el circuito**: envío automático dentro de una conversación iniciada por el cliente y para
-   plantillas transaccionales; **aprobación humana** para salientes sin opt-in, marketing, condiciones
-   nuevas o reclamos con dinero.
-6. **Sin pauta pagada hasta que Carlos la libere**: el agente de marketing no tiene herramientas de anuncios y un
-   tope de gasto (por defecto 0) bloquea por código cualquier intento. El ciclo de captación solo prepara
-   **borradores** para aprobación humana y, cuando existan cuenta, pago, textos aprobados y tramo liberado, un
-   guardián en código mantiene el gasto dentro de USD 50 al mes ([docs/captacion.md](docs/captacion.md)).
-7. **WhatsApp para lo rápido, la web para lo largo**: por WhatsApp se resuelve en pocos mensajes; para
-   cotizar, comprar, confirmar datos, soportes largos o notas de voz se envía **un** enlace personal a la
-   web (chat y voz), como mucho uno por conversación cada 24 horas. Quien prefiere seguir por WhatsApp
-   sigue atendido. Detalle en [docs/agentes.md](docs/agentes.md#de-whatsapp-a-la-web).
-
-## Arquitectura
+## Architecture
 
 ```mermaid
 flowchart LR
-  subgraph Canales
-    C1[Chat y voz web]
-    C2[Mensajería]
+  subgraph Channels[Channels]
+    WA[WhatsApp bridge]
+    WEB[Web chat and voice]
   end
-  GW[channel_gateway<br/>puente determinista, no LLM]
-  subgraph Plataforma["oliveratech-platform (servidor MCP)"]
-    MCP[POST /mcp<br/>token por agente, deny by default]
-    CRM[(CRM + KB)]
-    MONEY[Camino del dinero en código:<br/>cotización, QR, webhook de pago,<br/>activación, libro append-only]
-    BOARD[Tareas del directorio<br/>borradores, escalamientos]
+  subgraph Platform["oliveratech-platform (MCP server)"]
+    GW[channel_gateway<br/>deterministic bridge, not an LLM]
+    MCP[POST /mcp<br/>one token per agent, deny by default]
+    CORE[(CRM + KB)]
+    MONEY[Money path in code:<br/>quote, QR charge, signed webhook,<br/>activation, append-only ledger]
+    TASKS[Board tasks<br/>escalations, drafts]
   end
-  subgraph Orquestador["oliveratech-agents (este repo)"]
-    A[attention] -->|handoff| S[sales]
-    A -->|handoff| SP[support]
-    S <-->|handoff| SP
-    SUP[ceo · finance_supervisor<br/>marketing · qa<br/>tareas programadas]
-    G[Guardrails · presupuestos ·<br/>aprobaciones RunState]
+  subgraph Agents["oliveratech-agents (this repo)"]
+    W[Worker<br/>queue polling + scheduled jobs]
+    A[attention<br/>triage]
+    S[sales]
+    SP[support]
+    SUP[ceo · finance_supervisor<br/>marketing · qa<br/>scheduled jobs]
+    G[Guardrails · budgets ·<br/>approvals RunState]
   end
-  H[Humano: Carlos Olivera Terrazas<br/>CLI de aprobaciones + tablero]
-  PSP[Proveedor de pagos] -->|webhook firmado| MONEY
-  C1 & C2 --> GW --> MCP
-  A & S & SP & SUP -->|MCP, un token por rol| MCP
-  MCP --> CRM & MONEY & BOARD
-  G -. aprobar / rechazar .- H
-  BOARD -. revisa .- H
+  BOARD[Human board<br/>approvals CLI + board tasks]
+
+  WA & WEB --> GW --> MCP
+  W --> A
+  A -->|handoff| S
+  A -->|handoff| SP
+  S <-->|handoff| SP
+  A & S & SP & SUP -->|MCP, own bearer token| MCP
+  MCP --> CORE & MONEY & TASKS
+  G -. approve / reject .- BOARD
+  TASKS -. review .- BOARD
 ```
 
-Detalle en [docs/arquitectura.md](docs/arquitectura.md). Agentes, herramientas y handoffs en
-[docs/agentes.md](docs/agentes.md). Supervisión humana en
-[docs/supervision-humana.md](docs/supervision-humana.md). Costos en [docs/costos.md](docs/costos.md).
-Lecciones para quien construya algo parecido en [docs/lecciones.md](docs/lecciones.md). Despliegue del
-worker (Docker, Railway) en [docs/deployment.md](docs/deployment.md).
+- **Customer path** — `attention` triages every conversation and hands off to `sales` or `support`
+  (`sales` ↔ `support` too). WhatsApp handles quick questions; quoting, buying and long support move to the
+  web through one personal handoff link per conversation per 24 h.
+- **Supervision** — `ceo`, `finance_supervisor`, `marketing` and `qa` run as scheduled jobs (daily digest,
+  finance check, QA review, weekly insights). Channel-usage alarms and the acquisition cycle are plain code,
+  no model.
+- **Human board** — approves or rejects paused runs with the approvals CLI and works the board tasks the
+  platform keeps. Agents never approve, pay, refund or activate anything.
 
-## Correrlo localmente
+More in [docs/arquitectura.md](docs/arquitectura.md) and [docs/agentes.md](docs/agentes.md).
 
-Requisitos: Node ≥ 20.19 y pnpm (`corepack enable`).
+## Quick start
+
+Requirements: Node.js ≥ 20.19 and pnpm (`corepack enable`).
 
 ```bash
 pnpm install
-pnpm lint && pnpm typecheck && pnpm test   # todo offline: sin red, sin clave de OpenAI
+pnpm lint && pnpm typecheck && pnpm test   # fully offline: no network, no OpenAI key
 ```
 
-### Contra el servidor simulado
-
-El simulador habla el mismo protocolo que la plataforma (Streamable HTTP, token por agente, mismos
-nombres de herramientas) con **datos falsos**. No implementa precios, pagos ni activación reales.
+Talk to the agents against the simulated platform (fake data, same protocol and tool names):
 
 ```bash
-cp .env.example .env              # ya apunta al simulador con sus tokens de prueba
-pnpm sim:server                   # http://127.0.0.1:8787/mcp
-# en otra terminal (los agentes usan modelos de OpenAI: pon OPENAI_API_KEY en .env)
+cp .env.example .env    # already points at the simulator and its test tokens
+pnpm sim:server         # http://127.0.0.1:8787/mcp
+# in another terminal (agents call OpenAI models: set OPENAI_API_KEY in .env)
 echo "Hola, quiero 3 licencias" | pnpm chat --conversation demo-1 --lead lead_demo-1 --thread thr_demo-1
-pnpm approvals list               # aprobaciones pendientes
-pnpm jobs run ceo-daily-digest    # resumen diario del agente CEO
-pnpm jobs run channel-usage-alarms  # alarmas de uso de canales (código, sin modelo)
-pnpm marketing status               # ciclo de captación: fase, bloqueos, qué falta para la pauta
-pnpm marketing list                 # borradores pendientes de aprobación humana
+pnpm approvals list     # pending human approvals
+pnpm jobs run ceo-daily-digest
+pnpm marketing status   # acquisition cycle: phase, blockers, drafts waiting for a human
 ```
 
-`pnpm sim:server --leaky` simula un servidor mal configurado que lista todas las herramientas a todos los
-tokens: sirve para ver que el filtro del cliente igual deja a cada agente solo con las suyas.
+`pnpm sim:server --leaky` simulates a misconfigured server that lists every tool to every token, so you
+can watch the client-side filter keep each agent to its own tools.
 
-### Contra una plataforma real
+## Configuration
 
-1. Despliega [oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform) (ver su
-   `docs/deployment.md`) y crea **una identidad por rol** (`pnpm board create-agent <nombre> <rol>`).
-2. En `.env`: `OT_PLATFORM_MCP_URL=https://<tu-plataforma>/mcp`, un `OT_MCP_TOKEN_<ROL>` distinto por
-   agente y `OPENAI_API_KEY`. Guarda los secretos en tu gestor de secretos, nunca en git.
-3. Corre el **worker** (`pnpm worker`; en producción `pnpm build && pnpm start`): consume la cola de
-   mensajería de la plataforma, corre un turno por conversación pendiente, entrega la respuesta y marca el
-   ítem como atendido. También corre las tareas de supervisión vencidas y expone `GET /healthz`. Empieza
-   con `OT_AGENTS_ENABLED=false`. Guía completa en [docs/deployment.md](docs/deployment.md).
-4. Alternativa para las tareas: `OT_WORKER_JOBS_CHECK_MINUTES=0` y `pnpm jobs run-due` desde cron.
+Everything comes from environment variables, validated at startup with zod (`src/config/env.ts`); errors
+name variables, never values. [`.env.example`](.env.example) lists them with comments:
 
-## Qué es real y qué es simulado
+- **Platform** — `OT_PLATFORM_MCP_URL` and one `OT_MCP_TOKEN_<ROLE>` per agent (tokens must differ).
+- **Models** — `OPENAI_API_KEY`, `OT_MODEL_<ROLE>`; every model must have a public list price in
+  `src/config/model-prices.ts`.
+- **Budgets** — `OT_BUDGET_*` and `OT_BUDGET_<ROLE>_*` (tokens and USD, per run and per day). The code
+  defaults are **illustrative**: size them for your own traffic.
+- **Paid ads** — blocked by default. `OT_AD_SPEND_CAP_USD` can only lower the permanent monthly ceiling
+  (`OT_AD_PERMANENT_CAP_USD`); spend opens in tranches (`OT_AD_TRANCHE1_USD`, `OT_AD_TRANCHE`) and a code
+  guardian applies auto-pause rules and 50/80/100 % alarms (thresholds via `OT_AD_POLICY_JSON`).
+- **Signed drafts** — optional `OT_OWNER_NAME` / `OT_OWNER_BIO`; when unset, drafts keep
+  `{{placeholders}}` for a human to fill in.
+- **Operations** — `OT_AGENTS_ENABLED` (kill switch), `OT_DATA_DIR`, `OT_WORKER_*`, `OT_LOG_LEVEL`.
 
-| Pieza                                                                                       | Estado                                                                                 |
-| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Orquestador, handoffs, guardrails, aprobaciones con `RunState`, presupuestos, logs y trazas | Real (este repo)                                                                       |
-| Conexión MCP por agente con su token y allow-list                                           | Real; probado contra el simulador                                                      |
-| Servidor MCP de la plataforma, CRM, camino del dinero                                       | Real en [oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform) |
-| `src/sim/` (servidor simulado) y `test/support/` (modelo con guion)                         | Simulados, solo para desarrollo y tests                                                |
-| Puente de canales (chat/voz web, mensajería)                                                | En la plataforma; aquí el CLI de un turno                                              |
-| Worker de la cola de mensajería, tareas programadas, `/healthz`, Docker y Railway           | Real (este repo); probado contra el simulador                                          |
+## Deployment
 
-## Estructura
+A long-running worker (`pnpm build && pnpm start`) consumes the platform's messaging work queue, runs one
+turn per pending conversation, delivers the reply, runs due supervisory jobs and exposes `GET /healthz`.
+It ships with a Dockerfile and Railway config; start with `OT_AGENTS_ENABLED=false`. Step-by-step guide:
+[docs/deployment.md](docs/deployment.md).
 
-```
-src/
-  agents/        prompts en español, grafo de agentes y handoffs, contexto de ejecución
-  approvals/     política de aprobación humana y almacén de pendientes (archivo / memoria)
-  budget/        presupuestos por agente con corte duro
-  config/        variables de entorno (zod), roles y allow-list, tabla de precios de modelos
-  guardrails/    detectores y guardrails del SDK (entrada, salida, herramientas)
-  mcp/           conexión MCP por rol
-  observability/ logger JSON con redacción
-  jobs/          tareas de supervisión y su ejecutor (CLI y worker)
-  sim/           plataforma simulada (datos falsos)
-  worker/        worker de larga duración: cola de mensajería, idempotencia, backoff, salud
-  cli/           chat, jobs, approvals, worker, sim-server
-  orchestrator.ts, bootstrap.ts
-test/            suite offline (vitest)
-docs/            documentación pública
-```
+## Documentation
 
-## Licencia
+The docs are currently in **Spanish**, each with a short English summary at the top. Translations are
+welcome (see the good first issues).
 
-MIT © 2026 Carlos Olivera Terrazas. Ver [LICENSE](LICENSE).
+| Document                                                 | Contents                                                     |
+| -------------------------------------------------------- | ------------------------------------------------------------ |
+| [docs/arquitectura.md](docs/arquitectura.md)             | Design invariants, MCP connection per agent, worker, traces  |
+| [docs/agentes.md](docs/agentes.md)                       | Each agent, its tools and handoffs; WhatsApp → web           |
+| [docs/supervision-humana.md](docs/supervision-humana.md) | Send policy, approval flow, kill switch                      |
+| [docs/captacion.md](docs/captacion.md)                   | Acquisition cycle: drafts with human approval, ad guardrails |
+| [docs/costos.md](docs/costos.md)                         | Services, public list prices, cost formula, budget mechanism |
+| [docs/deployment.md](docs/deployment.md)                 | Docker, Railway, first start checklist, backups              |
+| [docs/lecciones.md](docs/lecciones.md)                   | Lessons for anyone building something similar                |
+| [CHANGELOG.md](CHANGELOG.md)                             | Changelog                                                    |
+| [SECURITY.md](SECURITY.md)                               | How to report vulnerabilities                                |
+
+## Contribute
+
+Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+- 🌱 **Good first issues:** [browse the list](https://github.com/carlos-olivera/oliveratech-agents/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+- 💬 **Discussions:** [join the conversation](https://github.com/carlos-olivera/oliveratech-agents/discussions)
+- 🔗 **Sister repo:** [oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform)
+
+<p align="center">
+  <a href="https://github.com/carlos-olivera/oliveratech-agents/graphs/contributors"><img src="https://contrib.rocks/image?repo=carlos-olivera/oliveratech-agents" alt="Contributors"></a>
+</p>
+
+## License
+
+MIT © 2026 Olivera Tech. See [LICENSE](LICENSE).
