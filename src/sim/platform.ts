@@ -169,6 +169,13 @@ const SHAPES: Record<string, z.ZodRawShape> = {
     legal_name: z.string().optional(),
   },
   accept_activation_notice: { order_id: z.string(), quote_id: z.string(), accepted: z.boolean() },
+  set_contact_details: {
+    order_id: z.string(),
+    contact_email: z.string().optional(),
+    contact_phone: z.string().optional(),
+    use_whatsapp_number: z.boolean().optional(),
+    customer_confirmed: z.literal(true),
+  },
   open_case: {
     lead_id: z.string(),
     order_id: z.string().optional(),
@@ -449,6 +456,9 @@ export class SimulatedPlatform {
       }
       case 'accept_activation_notice':
         return { ok: true, order_id: str('order_id'), accepted: a.accepted === true };
+      case 'set_contact_details':
+        if (!str('contact_email')) throw new SimToolError('datos_contacto_faltantes');
+        return { status: 'saved', contact: { email_masked: 'c***@example.com', phone_source: 'whatsapp' } };
       case 'open_case':
         return {
           case_id: this.id('case'),
