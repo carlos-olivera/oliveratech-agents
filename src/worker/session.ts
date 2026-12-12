@@ -13,8 +13,12 @@ export function orchestratorSession(o: Orchestrator): WorkerSession & { orchestr
     call: (role, tool, args) => o.callTool(role, tool, args),
     hasTool: (role, tool) => o.hasTool(role, tool),
     runTurn: (input) => o.runTurn(input),
-    escalate: (reason, { leadId, conversationId }) =>
-      o.escalate(reason, null, newConversationContext({ conversationId, channel: 'whatsapp', leadId })),
+    escalate: (reason, { leadId, conversationId, role }) =>
+      o.escalate(
+        reason,
+        role ?? null,
+        newConversationContext({ conversationId, channel: 'whatsapp', leadId }),
+      ),
     approvalStatus: (id) => o.approvalStatus(id),
     close: () => o.close(),
   };

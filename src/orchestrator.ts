@@ -13,9 +13,14 @@ import {
 import { approvalFor } from './approvals/policy.js';
 import type { ApprovalStore, PendingApproval } from './approvals/store.js';
 import {
+  currentQuote,
+  knownOrders,
+  latestQuotedOrder,
+  leadIdFromHistory,
   newConversationContext,
   newJobContext,
   orderIdsFromHistory,
+  quoteFromHistory,
   toolOutputText,
   type Channel,
   type OrchestratorContext,
@@ -32,7 +37,7 @@ import {
 } from './agents/routing.js';
 import { BudgetedModel, findBudgetError, withRunBudget, type UsageStore } from './budget/budget.js';
 import type { Config } from './config/env.js';
-import { isLlmRole, LLM_ROLES, type LlmRole } from './config/roles.js';
+import { CUSTOMER_PATH_ROLES, isLlmRole, LLM_ROLES, type LlmRole } from './config/roles.js';
 import { GUARDRAIL, RUN_INPUT_GUARDRAILS, RUN_OUTPUT_GUARDRAILS } from './guardrails/index.js';
 import type { RoleConnection } from './mcp/connection.js';
 import type { Logger } from './observability/logger.js';
@@ -56,6 +61,17 @@ export const REPLIES = {
   /** WhatsApp: purchase intent, the agent did not send the link twice; CODE created it (real URL only). */
   handoffLinkOffer: (url: string) =>
     `Para cotizar y confirmar tus datos con seguridad, sigue aquí: ${url} (el enlace es personal, vale 24 horas y se usa una vez). Si prefieres, también te atiendo por aquí.`,
+  /** WhatsApp: the customer accepted the web link (routing.ts link_accepted). Written by code, no model. */
+  linkAccepted:
+    '¡Perfecto! Te espero en la web para terminar tu compra. Si necesitas algo más, escríbeme por aquí.',
+  /** WhatsApp: a reply with amounts was blocked twice; CODE sent the quote_summary template instead. */
+  quoteSummarySent:
+    'Te envié el resumen de tu cotización con el detalle. ¿Aceptas las condiciones para seguir con los datos del administrador?',
+  /** WhatsApp: a reply with amounts was blocked twice and there is no quote to send yet. */
+  amountsOnlyInQuote:
+    'Por aquí te envío los montos en el resumen de la cotización. Para prepararla, ¿me confirmas tu dominio y cuántos usuarios necesitas?' /** Same, when attention answered (it never qualifies the sale): the web link or sales carry the amounts. */,
+  amountsOnlyInQuoteAttention:
+    'Los montos exactos te llegan en el resumen de la cotización: en el enlace a la web o, si prefieres seguir por aquí, te la preparo por este chat.',
 };
 
 /** Re-prompt (written by code) after a reply announced a web link without the URL create_handoff_link returned. */
@@ -81,11 +97,21 @@ export const HUMAN_CLAIM_CORRECTION =
   'siguiente paso (pide en un solo mensaje los datos que falten). Llama escalate_to_human solo si hay un motivo ' +
   'real de las reglas (descuentos, reembolsos, temas legales, el cliente pide una persona). Responde ahora.';
 
+/** Re-prompt after a WhatsApp reply with amounts in free text (the platform would hold it for a human). */
+export const AMOUNTS_CORRECTION =
+  'NOTA DEL SISTEMA: tu respuesta anterior NO se envió porque tenía montos en texto libre: en WhatsApp la ' +
+  'plataforma retiene esos mensajes y el cliente no los recibe. Si ya tienes la cotización (create_quote), ' +
+  'envíala con send_message kind=transactional, template_id=quote_summary y su order_id (si no la enviaste ' +
+  'ya) y responde SIN montos: di que le enviaste el resumen y sigue con el siguiente paso (condiciones y ' +
+  'aceptación). Si aún no hay cotización, no des precios: pide en un solo mensaje lo que falte para cotizar. ' +
+  'No escales a una persona por esto. Responde ahora.';
+
 /** Guardrails answered with one re-prompt (tool results kept, blocked reply removed) instead of a human. */
 const RETRY_CORRECTIONS: Readonly<Record<string, string>> = {
   [GUARDRAIL.handoffLinkRequiresTool]: HANDOFF_LINK_CORRECTION,
   [GUARDRAIL.handoffLinkFirst]: HANDOFF_LINK_FIRST_CORRECTION,
   [GUARDRAIL.humanHandoverRequiresEscalation]: HUMAN_CLAIM_CORRECTION,
+  [GUARDRAIL.whatsappNoFreeTextAmounts]: AMOUNTS_CORRECTION,
 };
 const CORRECTION_TEXTS = new Set(Object.values(RETRY_CORRECTIONS));
 
@@ -98,6 +124,14 @@ function withoutTrailingReply(history: AgentInputItem[]): AgentInputItem[] {
     end--;
   }
   return history.slice(0, end);
+}
+
+/** Orders and current quote of a conversation, stored next to its (trimmed) history. */
+function orderMemory(ctx: OrchestratorContext) {
+  return {
+    orderIds: [...knownOrders({ evidence: ctx.evidence, knownOrderIds: ctx.knownOrderIds ?? [] })],
+    currentQuote: currentQuote(ctx),
+  };
 }
 
 export type TurnStatus =
@@ -181,6 +215,9 @@ export class Orchestrator {
       inputGuardrails: RUN_INPUT_GUARDRAILS,
       outputGuardrails: RUN_OUTPUT_GUARDRAILS,
       tracingDisabled: !this.d.config.tracingEnabled,
+      // Tool input guardrails first: a call they refuse with an instruction (e.g. free-text amounts on
+      // WhatsApp) goes back to the model instead of pausing the run for a human.
+      toolExecution: { preApprovalInputGuardrails: true },
       // Never export prompts, tool arguments or outputs to traces.
       traceIncludeSensitiveData: false,
       workflowName: `oliveratech-agents:${ctx.kind}`,
@@ -258,6 +295,38 @@ export class Orchestrator {
     }
   }
 
+  /**
+   * WhatsApp quote sent by CODE with the quote_summary template (the platform renders the amounts), through
+   * the customer-path role that ran the turn. True only when the platform reports it delivered.
+   */
+  private async codeQuoteSummary(ctx: OrchestratorContext, agent: string | null): Promise<boolean> {
+    const orderId = latestQuotedOrder(ctx);
+    if (!orderId || !ctx.leadId || !ctx.threadId) return false;
+    const role: LlmRole = (CUSTOMER_PATH_ROLES as readonly string[]).includes(agent ?? '')
+      ? (agent as LlmRole)
+      : 'sales';
+    if (!this.hasTool(role, 'send_message')) return false;
+    try {
+      const data = unwrapToolResult(
+        'send_message',
+        await this.callTool(role, 'send_message', {
+          lead_id: ctx.leadId,
+          thread_id: ctx.threadId,
+          kind: 'transactional',
+          template_id: 'quote_summary',
+          order_id: orderId,
+        }),
+      );
+      return data.delivered !== false;
+    } catch (e) {
+      this.d.logger.warn('code quote summary failed', {
+        conversationId: ctx.conversationId,
+        err: e instanceof PlatformToolError ? e.message : (e as Error).name,
+      });
+      return false;
+    }
+  }
+
   /** Deterministic tool call by CODE through a role's own connection (never chosen by a model). */
   async callTool(role: LlmRole, tool: string, args: Record<string, unknown>): Promise<unknown> {
     const conn = this.d.connections[role];
@@ -313,19 +382,51 @@ export class Orchestrator {
     const graph = this.customerGraph();
     const record = await this.d.conversations.get(ctx.conversationId);
     const past = record?.history ?? [];
-    ctx.knownOrderIds = orderIdsFromHistory(past);
+    ctx.knownOrderIds = [...new Set([...(record?.orderIds ?? []), ...orderIdsFromHistory(past)])];
+    ctx.currentQuote = quoteFromHistory(past) ?? record?.currentQuote ?? null;
+    // The channel normally gives the lead; otherwise the one this conversation already created is reused.
+    ctx.leadId ??= leadIdFromHistory(past);
     let startName = record?.lastAgent && record.lastAgent in graph.agents ? record.lastAgent : 'attention';
     if (ctx.channel === 'whatsapp') {
       // Deterministic routing (agents/routing.ts): link first on purchase intent, sales after a decline.
+      const linkDelivered = ctx.handoffLinkRecent === true || linkDeliveredInHistory(past);
+      const linkFailed = linkFailedInHistory(past);
       ctx.waRoute = decideWaRoute({
         startAgent: startName,
         linkAvailable: this.hasTool('attention', HANDOFF_TOOL) && !!ctx.threadId,
-        linkDelivered: ctx.handoffLinkRecent === true || linkDeliveredInHistory(past),
-        linkFailed: linkFailedInHistory(past),
+        linkDelivered,
+        linkFailed,
         text: input.text,
       });
       if (ctx.waRoute === 'sales_after_decline') startName = 'sales';
+      // One agent per turn: once the link was delivered, only a decline (decided above) moves the sale to
+      // sales; attention cannot hand the turn over on its own.
+      ctx.salesHandoffBlocked = startName === 'attention' && linkDelivered && !linkFailed;
       if (ctx.waRoute) log.info('whatsapp route', { conversationId: ctx.conversationId, route: ctx.waRoute });
+      if (ctx.waRoute === 'link_accepted') {
+        // The customer goes to the web: a fixed closing line by CODE (no model, never sales).
+        await this.d.conversations.save({
+          id: ctx.conversationId,
+          history: trimHistory([
+            ...past,
+            { role: 'user', content: minimizeForModel(input.text) },
+            {
+              role: 'assistant',
+              status: 'completed',
+              content: [{ type: 'output_text', text: REPLIES.linkAccepted }],
+            },
+          ]),
+          lastAgent: startName,
+          updatedAt: this.now().toISOString(),
+          ...orderMemory(ctx),
+        });
+        return {
+          status: 'completed',
+          reply: REPLIES.linkAccepted,
+          agent: 'attention',
+          detail: 'link_accepted',
+        };
+      }
     }
     const start = graph.agents[startName as keyof typeof graph.agents];
     // Sales asked for the invoice document: the NIT/CI in this answer is needed, so it is not minimized away.
@@ -345,6 +446,7 @@ export class Orchestrator {
         history: trimHistory(outcome.save.history),
         lastAgent: outcome.save.lastAgent,
         updatedAt: this.now().toISOString(),
+        ...orderMemory(ctx),
       });
     } else if (outcome.result.status !== 'pending_approval' && outcome.result.status !== 'blocked') {
       // Run aborted (budget, error): keep the customer message and the code-written reply.
@@ -360,6 +462,7 @@ export class Orchestrator {
         ]),
         lastAgent: record?.lastAgent ?? null,
         updatedAt: this.now().toISOString(),
+        ...orderMemory(ctx),
       });
     }
     return outcome.result;
@@ -437,6 +540,35 @@ export class Orchestrator {
             );
           }
           return retried;
+        }
+        if (name === GUARDRAIL.whatsappNoFreeTextAmounts) {
+          // Amounts again after the re-prompt: CODE sends the quote template (if there is a quote) and a fixed
+          // text. The run's tool results are kept (the quote stays known); never a human for this.
+          const sent = await this.codeQuoteSummary(effectiveCtx, lastAgent);
+          const reply = sent
+            ? REPLIES.quoteSummarySent
+            : lastAgent === 'attention'
+              ? REPLIES.amountsOnlyInQuoteAttention
+              : REPLIES.amountsOnlyInQuote;
+          return {
+            result: { status: 'completed', reply, agent: lastAgent, detail: name },
+            save: state
+              ? {
+                  history: [
+                    ...withoutTrailingReply(state.history).filter(
+                      (i) =>
+                        !('role' in i && i.role === 'system' && CORRECTION_TEXTS.has(i.content as string)),
+                    ),
+                    {
+                      role: 'assistant',
+                      status: 'completed',
+                      content: [{ type: 'output_text', text: reply }],
+                    },
+                  ],
+                  lastAgent,
+                }
+              : null,
+          };
         }
         if (name === GUARDRAIL.handoffLinkFirst) {
           // Still no link after the re-prompt: CODE creates it and sends the fixed copy (never a human).
@@ -545,7 +677,11 @@ export class Orchestrator {
         status: 'completed',
         reply,
         agent: lastAgent,
-        messageSent: ctx.evidence.some((e) => e.tool === 'send_message'),
+        // Only a free-text send_message is the reply itself; a template (quote_summary, charge_qr_link) is not,
+        // and the final text after it must still be delivered.
+        messageSent: ctx.sentBodies
+          ? ctx.sentBodies.some((b) => b.trim() !== '')
+          : ctx.evidence.some((e) => e.tool === 'send_message'),
         ...(handoffLinkInEvidence(ctx.evidence) ? { handoffLinkSent: true } : {}),
       },
       save: { history: result.history, lastAgent },
@@ -608,6 +744,7 @@ export class Orchestrator {
         history: trimHistory(outcome.save.history),
         lastAgent: outcome.save.lastAgent,
         updatedAt: this.now().toISOString(),
+        ...orderMemory(ctx),
       });
     }
     return outcome.result;
