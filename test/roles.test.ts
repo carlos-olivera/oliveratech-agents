@@ -10,12 +10,12 @@ import { call, offeredTools, say, step } from './support/scripted-model.js';
 
 /**
  * Platform ROLE_TOOLS v0.1 + messaging work queue + v0.3 (create_handoff_link, get_channel_usage) + sales
- * billing tools (get_billing_details, set_billing_details, accept_activation_notice), pinned:
+ * billing tools (get_billing_details, set_billing_details, accept_activation_notice) + set_contact_details, pinned:
  * if the platform changes, this mirror must be updated on purpose.
  */
 const EXPECTED_COUNTS = {
   attention: 19,
-  sales: 25,
+  sales: 26,
   support: 18,
   marketing: 12,
   finance_supervisor: 10,

@@ -85,6 +85,8 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'get_billing_details',
     'set_billing_details',
     'accept_activation_notice',
+    // Contact e-mail (required while OT_WA_REQUIRE_CONTACT_EMAIL=true) + confirmed WhatsApp number, before the QR.
+    'set_contact_details',
     'escalate_to_human',
     'send_message',
     'list_abandoned_quotes',
