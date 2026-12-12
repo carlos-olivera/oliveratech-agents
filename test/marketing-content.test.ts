@@ -16,7 +16,8 @@ import {
 } from '../src/marketing/generators.js';
 import { cpLength, hasErrors, lintRsa, lintText } from '../src/marketing/lint.js';
 import { renderPackFiles } from '../src/marketing/pack.js';
-import { BRAND_NOTICE } from '../src/marketing/policy.js';
+import { BRAND_NOTICE, DEFAULT_AD_POLICY } from '../src/marketing/policy.js';
+import { TEST_AD_POLICY } from './support/ad-policy.js';
 import {
   buildUtmUrl,
   checkUtmLink,
@@ -79,9 +80,9 @@ describe('UTM convention', () => {
 });
 
 describe('draft lint', () => {
-  it('never allows the ElevenLabs grant or Kaia Pay, in any audience', () => {
+  it('never names third-party vendors (ElevenLabs) or Kaia Pay, in any audience', () => {
     for (const a of ['public', 'internal'] as const) {
-      expect(codes('Nos apoya una subvención de ElevenLabs', a)).toContain('forbidden_elevenlabs');
+      expect(codes('Funciona con ElevenLabs', a)).toContain('forbidden_elevenlabs');
       expect(codes('Cobramos con Kaia Pay', a)).toContain('forbidden_kaia');
       expect(codes('Cobramos con Kaia-Pay', a)).toContain('forbidden_kaia');
     }
@@ -188,16 +189,43 @@ describe('material pack of cycle 1', () => {
       for (const h of g.headlines) expect(cpLength(h)).toBeLessThanOrEqual(30);
       for (const d of g.descriptions) expect(cpLength(d)).toBeLessThanOrEqual(90);
     }
-    const [campaign] = generateAdDrafts(1);
-    const data = campaign!.data as {
+    type CampaignData = {
       network: { searchPartners: boolean };
       autoTagging: boolean;
       budgetUsdPerDay: { tranche1: number; tranche2: number };
     };
+    const [campaign] = generateAdDrafts(1, {}, { policy: TEST_AD_POLICY });
+    const data = campaign!.data as CampaignData;
     expect(data.network.searchPartners).toBe(false);
     expect(data.autoTagging).toBe(false);
-    // 60 % of the daily cap: 30/30.4 and 50/30.4.
-    expect(data.budgetUsdPerDay).toEqual({ tranche1: 0.59, tranche2: 0.99 });
+    // 50 % of the daily cap of the test policy: 40/30.4 and 100/30.4.
+    expect(data.budgetUsdPerDay).toEqual({ tranche1: 0.66, tranche2: 1.64 });
+    // Unconfigured policy: no budget at all, and the draft says so.
+    const [unset] = generateAdDrafts(1, {}, { policy: DEFAULT_AD_POLICY });
+    expect((unset!.data as CampaignData).budgetUsdPerDay).toEqual({ tranche1: 0, tranche2: 0 });
+    expect(unset!.body).toContain('no se puede gastar nada');
+  });
+
+  it('signed pieces use OT_OWNER_NAME / OT_OWNER_BIO, or placeholders (a warning, never an error)', () => {
+    const unsigned = [
+      ...generateLinkedinDrafts(1),
+      ...generateOutreachDrafts(1),
+      ...generateInterviewDrafts(1),
+    ];
+    const authority = unsigned.find((d) => d.id === 'linkedin-c1-gancho4-trayectoria')!;
+    expect(authority.body).toContain('Soy {{tu_nombre}}. {{tu_bio}}');
+    expect(authority.lint.map((i) => i.code)).toContain('placeholder_to_fill');
+    expect(hasErrors(authority.lint)).toBe(false);
+    expect(unsigned.find((d) => d.id === 'outreach-c1-a-directo')!.body).toContain('soy {{tu_nombre}}');
+
+    const owner = { name: 'Ana Pérez', bio: 'Trabajo hace años con equipos de tecnología' };
+    const signed = generateMaterialPack(1, {}, { owner });
+    expect(packHasErrors(signed)).toEqual([]);
+    const post = signed.find((d) => d.id === 'linkedin-c1-gancho4-trayectoria')!;
+    expect(post.body).toContain('Soy Ana Pérez. Trabajo hace años con equipos de tecnología. Hoy construyo');
+    expect(post.lint.map((i) => i.code)).not.toContain('placeholder_to_fill');
+    expect(signed.find((d) => d.id === 'outreach-c1-a-directo')!.body).toContain('soy Ana Pérez');
+    expect(signed.some((d) => d.body.includes('{{tu_nombre}}') || d.body.includes('{{tu_bio}}'))).toBe(false);
   });
 
   it('only the cycle-1 hooks, with the AI statement enabled, and one UTM link per post', () => {
@@ -220,7 +248,7 @@ describe('material pack of cycle 1', () => {
     expect(generateOutreachDrafts(1).every((d) => d.body.includes('{{nombre}}'))).toBe(true);
   });
 
-  it('never mentions the ElevenLabs grant or Kaia Pay, and has no price in any public text', () => {
+  it('never names ElevenLabs or Kaia Pay, and has no price in any public text', () => {
     for (const d of pack) {
       expect(d.body, d.id).not.toMatch(/kaia|eleven\s?labs|pay-?bo/i);
       expect(
@@ -289,9 +317,9 @@ describe('draft store', () => {
     expect(again.created).toBe(false);
     expect(again.draft.body).toBe('b');
     expect((await s.get('linkedin-c1-x'))?.status).toBe('draft');
-    const a = await s.approve('linkedin-c1-x', 'carlos');
-    expect(a).toMatchObject({ status: 'approved', decidedBy: 'carlos' });
-    await expect(s.approve('linkedin-c1-x', 'carlos')).rejects.toThrow(DraftError);
+    const a = await s.approve('linkedin-c1-x', 'owner');
+    expect(a).toMatchObject({ status: 'approved', decidedBy: 'owner' });
+    await expect(s.approve('linkedin-c1-x', 'owner')).rejects.toThrow(DraftError);
     expect((await s.list({ status: 'approved' })).map((d) => d.id)).toEqual(['linkedin-c1-x']);
   });
 
@@ -299,11 +327,11 @@ describe('draft store', () => {
     dir = await mkdtemp(join(tmpdir(), 'ot-drafts-'));
     const s = new DraftStore(dir);
     await s.create(input({ id: 'bad', lint: [{ code: 'price_literal', severity: 'error', message: 'x' }] }));
-    await expect(s.approve('bad', 'carlos')).rejects.toThrow(/lint errors/);
-    const r = await s.reject('bad', 'carlos', 'sin precios');
+    await expect(s.approve('bad', 'owner')).rejects.toThrow(/lint errors/);
+    const r = await s.reject('bad', 'owner', 'sin precios');
     expect(r).toMatchObject({ status: 'rejected', rejectReason: 'sin precios' });
-    await expect(s.approve('nope', 'carlos')).rejects.toThrow(DraftError);
-    await expect(s.approve('../x', 'carlos')).rejects.toThrow();
+    await expect(s.approve('nope', 'owner')).rejects.toThrow(DraftError);
+    await expect(s.approve('../x', 'owner')).rejects.toThrow();
   });
 
   it('hasErrors ignores warnings', () => {

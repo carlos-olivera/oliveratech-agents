@@ -38,7 +38,7 @@ export const JOBS: readonly JobDefinition[] = [
     role: 'ceo',
     every: 'daily',
     prompt:
-      'Prepara el resumen diario para Carlos: usa get_funnel_stats (days=1 y days=7), get_conversation_stats (days=1), ' +
+      'Prepara el resumen diario para la persona responsable: usa get_funnel_stats (days=1 y days=7), get_conversation_stats (days=1), ' +
       'list_board_tasks, list_abandoned_quotes y list_unanswered_questions. Señala bloqueos y decisiones pendientes. ' +
       'Los lunes (America/La_Paz) añade una línea de captación con get_acquisition_funnel (days=7) si la herramienta existe; ' +
       'el informe completo lo escribe la tarea marketing-weekly-evaluation.',
@@ -76,7 +76,7 @@ export const JOBS: readonly JobDefinition[] = [
   },
   {
     // Marketing cycle of Olivera Tech (niche → strategy → material → ads → execute → evaluate → restart).
-    // Writes DRAFTS for Carlos; never posts, sends or spends. See docs/captacion.md.
+    // Writes DRAFTS for a human approver; never posts, sends or spends. See docs/captacion.md.
     name: 'marketing-cycle',
     role: 'marketing',
     every: 'daily',

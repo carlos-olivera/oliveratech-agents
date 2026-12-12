@@ -16,7 +16,6 @@ import {
 } from './ads/guard.js';
 import { isPaid, type AcquisitionReport } from './evaluation.js';
 import { laPazWeekKey } from './cycle.js';
-import { AD_POLICY } from './policy.js';
 
 /**
  * Ad guardian: the hourly loop that keeps paid spend inside the caps. Everything it can do to an ad
@@ -182,7 +181,8 @@ export async function runGuardian(d: GuardianDeps): Promise<string> {
     : 0;
   const metrics = attributeCampaigns(snap, report);
   const pageViews = report?.paidPageViewsLast24h ?? snap.pageViewsLast24h;
-  const g = evaluateGlobal({ ...snap, campaigns: metrics }, caps);
+  const policy = d.adConfig.policy;
+  const g = evaluateGlobal({ ...snap, campaigns: metrics }, caps, policy);
   lines.push(
     `- Gasto del mes: ${usd(g.monthCountedUsd)} con recargos (${g.pctUsed} % del tope efectivo de ${usd(caps.monthlyUsd)}; tramo ${caps.tranche}).`,
     `- Gasto de hoy: ${usd(g.dayCountedUsd)} (tope diario ${usd(caps.dailyUsd)}).`,
@@ -194,7 +194,7 @@ export async function runGuardian(d: GuardianDeps): Promise<string> {
     else lines.push(`- 🟢 Pauta al ${t} % del tope mensual.`);
   }
 
-  const stale = staleH >= AD_POLICY.stalePageViewHours;
+  const stale = staleH >= policy.stalePageViewHours;
   const pauseReasons: string[] = [...g.pauseAll, ...(stale ? ['stale_attribution'] : [])];
   if (pauseReasons.length > 0) {
     const reason = pauseReasons.join('+');
@@ -202,7 +202,11 @@ export async function runGuardian(d: GuardianDeps): Promise<string> {
     await notify(`pause_all_${pauseReasons[0]}`, `Pauta pausada por completo: ${reason}.`);
   } else {
     for (const c of metrics.filter((m) => m.status === 'ENABLED')) {
-      const reasons = evaluateCampaign(c, { cacMaxUsd: d.adConfig.cacMaxUsd, pageViewsLast24h: pageViews });
+      const reasons = evaluateCampaign(
+        c,
+        { cacMaxUsd: d.adConfig.cacMaxUsd, pageViewsLast24h: pageViews },
+        policy,
+      );
       if (reasons.length === 0) continue;
       await ads.pause(c.id, reasons[0]!);
       st.pausedCampaigns[c.id] = reasons[0]!;
@@ -212,7 +216,7 @@ export async function runGuardian(d: GuardianDeps): Promise<string> {
 
     // Tranche 2 opens by itself, inside the approved cap, once the gates pass.
     if (st.tranche2OpenAt === null && caps.tranche === 1) {
-      const gates = gatesPassed(metrics, { utmWorks: (pageViews ?? 0) > 0 });
+      const gates = gatesPassed(metrics, { utmWorks: (pageViews ?? 0) > 0 }, policy);
       if (gates.passed) {
         st.tranche2OpenAt = d.now.toISOString();
         const caps2 = computeCaps(d.adConfig, true);
@@ -240,7 +244,7 @@ export async function runGuardian(d: GuardianDeps): Promise<string> {
     const week = laPazWeekKey(d.now);
     if (st.reallocationWeek !== week) {
       st.reallocationWeek = week;
-      const plan = planReallocation(metrics, new Set());
+      const plan = planReallocation(metrics, new Set(), policy);
       if (plan) {
         const from = metrics.find((c) => c.id === plan.fromId)!;
         const to = metrics.find((c) => c.id === plan.toId)!;

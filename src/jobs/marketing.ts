@@ -28,7 +28,7 @@ import { BUSINESS_TIME_ZONE, laPazParts, type CodeJobContext } from './channel-u
 /**
  * Marketing cycle jobs (code only, no model, no extra budget):
  *  - `marketing-cycle`          daily 08:00 La Paz, role marketing: advances the cycle state machine and
- *                               writes drafts for Carlos. Never posts, sends or spends.
+ *                               writes drafts for a human approver. Never posts, sends or spends.
  *  - `marketing-ad-guardian`    hourly, role ceo: keeps paid spend inside the caps (zero ads-API calls
  *                               unless credentials, cap > 0, released tranche and approved copy exist).
  *  - `marketing-weekly-evaluation` Mondays 09:00 La Paz, role ceo: the captación section of the CEO digest,
@@ -87,6 +87,7 @@ export async function runMarketingCycle(ctx: CodeJobContext): Promise<string> {
     loadPrices: () => loadPrices(ctx),
     loadAcquisition: (days) => loadAcquisition(ctx, days),
     linkedinPostsPerWeek: rt.linkedinPostsPerWeek,
+    owner: rt.owner,
   });
   await saveCycleState(dataDir, state);
   return [
@@ -197,7 +198,7 @@ export async function runMarketingWeeklyEvaluation(ctx: CodeJobContext): Promise
       conversionLine(t),
       '',
     );
-    const d = decideCycle(t);
+    const d = decideCycle(t, rt.adConfig.policy.cycleDecision);
     const final = day >= CYCLE.days;
     lines.push(
       `### Lectura ${final ? 'de cierre' : 'orientativa (el ciclo no terminó)'}`,
@@ -219,7 +220,7 @@ export async function runMarketingWeeklyEvaluation(ctx: CodeJobContext): Promise
   if (!act.active)
     lines.push(
       `- Sin gasto. Falta: ${act.reasons.map((r) => ACTIVATION_TEXT[r]).join('; ')}.`,
-      `- Tope efectivo hoy: ${usd(caps.monthlyUsd)} al mes (tope permanente aprobado: USD 50).`,
+      `- Tope efectivo hoy: ${usd(caps.monthlyUsd)} al mes (tope permanente aprobado: ${usd(rt.adConfig.policy.permanentMonthlyCapUsd)}).`,
     );
   if (ads.lastSnapshot)
     lines.push(
@@ -229,9 +230,9 @@ export async function runMarketingWeeklyEvaluation(ctx: CodeJobContext): Promise
   if (paused.length > 0)
     lines.push(`- Campañas en pausa por regla: ${paused.map(([id, r]) => `${id} (${r})`).join(', ')}.`);
 
-  // ---- Carlos
+  // ---- human approver
   const pending = (await drafts.list({ status: 'draft' })).filter((x) => x.kind !== 'weekly_pack');
-  lines.push('', '### Pendiente de Carlos', '');
+  lines.push('', '### Pendiente de la persona responsable', '');
   lines.push(
     `- Borradores por revisar: ${pending.length}${pending.length > 0 ? ` (\`pnpm marketing list\`)` : ''}.`,
   );

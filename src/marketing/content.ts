@@ -3,10 +3,26 @@ import { buildUtmUrl, type UtmParams } from './utm.js';
 
 /**
  * Copy bank of cycle 1 (Spanish, Bolivia). Pure data: the generators turn it into drafts and lint every
- * one of them. No prices (the brief: no prices in pieces unless Carlos confirms them; if a price is ever
- * added it must be a `{{price:<sku>}}` placeholder resolved from the platform's get_prices tool).
+ * one of them. No prices (no prices in pieces unless the owner confirms them; if a price is ever added it
+ * must be a `{{price:<sku>}}` placeholder resolved from the platform's get_prices tool).
  * Nothing here names Kaia Pay or ElevenLabs. Contact = the web chat and hola@oliveratech.com.
+ *
+ * Signed pieces use the sender from OT_OWNER_NAME / OT_OWNER_BIO. When they are not set, the text keeps
+ * `{{tu_nombre}}` / `{{tu_bio}}`: the draft gets a `placeholder_to_fill` warning (never an error) and the
+ * human fills them in before using it.
  */
+
+/** Who signs outreach and the authority post. null = leave a {{placeholder}} for the human to fill. */
+export interface Owner {
+  name: string | null;
+  bio: string | null;
+}
+
+export const NO_OWNER: Owner = { name: null, bio: null };
+
+const nameOf = (o: Owner) => o.name ?? '{{tu_nombre}}';
+const bioOf = (o: Owner) => o.bio ?? '{{tu_bio}}';
+const sentence = (t: string) => (/[.!?…}]$/.test(t) ? t : `${t}.`);
 
 export interface AdGroupCopy {
   key: string;
@@ -71,7 +87,7 @@ export const AD_GROUPS: readonly AdGroupCopy[] = [
     descriptions: [
       'Correo profesional para tu equipo con Google Workspace. Pago anual en bolivianos.',
       'Cotización inmediata en el chat. Soporte en español y factura.',
-      // Uses "revendedor": only if Carlos approves this exact text AND the landing page says it too.
+      // Uses "revendedor": only if the owner approves this exact text AND the landing page says it too.
       'Correo de tu empresa con Google Workspace. Revendedor independiente; pago anual.',
     ],
     utm: { source: 'google', medium: 'cpc', campaign: 'grupo2_workspace', content: 'rsa_a' },
@@ -95,7 +111,7 @@ export const AD_NEGATIVES: readonly string[] = [
 /** Brand and legal requirements for the landing page that every ad points to (checked by a human). */
 export const LANDING_REQUIREMENTS: readonly string[] = [
   `Aviso visible: «${BRAND_NOTICE}»`,
-  'Dice con claridad que Olivera Tech es un revendedor independiente (solo si Carlos aprueba esa frase).',
+  'Dice con claridad que Olivera Tech es un revendedor independiente (solo si la persona responsable aprueba esa frase).',
   'El chat (texto y voz) está visible sin scroll y declara que atiende una IA.',
   'El chat guarda utm_source, utm_medium, utm_campaign y utm_content de la URL en la sesión (sin cookies de terceros).',
   'La plataforma ignora y no guarda gclid, gbraid, wbraid ni fbclid. Etiquetado automático de la cuenta de Google Ads: DESACTIVADO.',
@@ -111,7 +127,7 @@ export interface PostCopy {
   hashtags: string[];
   utm: UtmParams;
   notes: string[];
-  /** Enabled by the 6 Dec decision (public statement that agents run the business). */
+  /** Enabled by a board decision (public statement that agents run the business). */
   aiStatement?: boolean;
 }
 
@@ -124,7 +140,7 @@ const U = (campaign: string, hook: number): UtmParams => ({
   content: `gancho${hook}`,
 });
 
-export const LINKEDIN_POSTS: readonly PostCopy[] = [
+export const linkedinPosts = (owner: Owner = NO_OWNER): readonly PostCopy[] => [
   {
     id: 'gancho2-checklist',
     hook: 2,
@@ -144,12 +160,12 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
       '',
       '¿Cuál de los siete pasos te frena hoy? Cuéntame y te digo cómo lo resolvería.',
       '',
-      'Transparencia: soy fundador de Olivera Tech, que ofrece este servicio con pago en bolivianos por QR.',
+      'Transparencia: fundé Olivera Tech, que ofrece este servicio con pago en bolivianos por QR.',
     ].join('\n'),
     firstComment: `Si quieres que te cotice el paso a tu dominio, el chat está aquí: ${link(U('guia_migracion', 2))}`,
     hashtags: ['#Bolivia', '#Pymes', '#Productividad'],
     utm: U('guia_migracion', 2),
-    notes: ['Gancho 2 de la lista aprobada. Carlos publica; el agente no publica.'],
+    notes: ['Gancho 2 de la lista aprobada. La persona responsable publica; el agente no publica.'],
   },
   {
     id: 'gancho1-gmail',
@@ -158,7 +174,7 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
     body: [
       'Tu empresa ya factura, pero tus clientes siguen escribiendo a un @gmail.com.',
       '',
-      'Es muy común en agencias, equipos de software y tiendas en línea de 3 a 15 personas: la empresa creció y el correo se quedó igual que el del primer día.',
+      'Es muy común en agencias, equipos de software y tiendas en línea pequeñas: la empresa creció y el correo se quedó igual que el del primer día.',
       '',
       'Tres costos silenciosos de seguir así:',
       '1. Confianza: una propuesta enviada desde un @gmail.com pesa menos que una enviada desde tu dominio.',
@@ -169,12 +185,14 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
       '',
       '¿Cómo está hoy el correo de tu empresa?',
       '',
-      'Transparencia: soy fundador de Olivera Tech, que ofrece este servicio con pago en bolivianos por QR.',
+      'Transparencia: fundé Olivera Tech, que ofrece este servicio con pago en bolivianos por QR.',
     ].join('\n'),
     firstComment: `Si quieres ver cómo sería para tu equipo, puedes preguntar en el chat: ${link(U('gmail_a_dominio', 1))}`,
     hashtags: ['#Bolivia', '#Pymes', '#Emprendimiento'],
     utm: U('gmail_a_dominio', 1),
-    notes: ['Gancho 1. Carlos confirma que la afirmación «es muy común» refleja lo que ve en su entorno.'],
+    notes: [
+      'Gancho 1. La persona responsable confirma que la afirmación «es muy común» refleja lo que ve en su entorno.',
+    ],
   },
   {
     id: 'gancho5-agentes-ia',
@@ -196,14 +214,14 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
       '',
       'Si quieres ver cómo se comporta, prueba el chat y dime qué falla. Es lo que más me ayuda a mejorarlo.',
       '',
-      'Transparencia: soy fundador de Olivera Tech.',
+      'Transparencia: fundé Olivera Tech.',
     ].join('\n'),
     firstComment: `Para probar el chat: ${link(U('construir_en_publico', 5))}`,
     hashtags: ['#IA', '#Bolivia', '#ConstruirEnPublico'],
     utm: U('construir_en_publico', 5),
     notes: [
-      'Gancho 5, habilitado el 6 dic 2026: se declara públicamente que lo operan agentes de IA.',
-      'Carlos debe rellenar los dos aprendizajes con hechos reales. No inventar resultados ni cifras.',
+      'Gancho 5, habilitado por el directorio: se declara públicamente que lo operan agentes de IA.',
+      'La persona responsable rellena los dos aprendizajes con hechos reales. No inventar resultados ni cifras.',
       'No nombrar proveedores internos, otros productos ni secretos. No exagerar la autonomía.',
     ],
   },
@@ -216,7 +234,7 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
       '',
       'No sugiero que la causa sea el correo ni nada tan simple: cerrar tiene muchos motivos, casi todos de mercado y de capital.',
       '',
-      'Pero hay cosas básicas que sí están al alcance de un equipo de 3 a 15 personas y que no deberían ser la razón de un problema:',
+      'Pero hay cosas básicas que sí están al alcance de un equipo pequeño y que no deberían ser la razón de un problema:',
       '• Un correo con tu dominio, que sea de la empresa y no de una persona.',
       '• Doble verificación en todas las cuentas.',
       '• Accesos por persona y por rol, y un responsable cuando alguien se va.',
@@ -226,7 +244,7 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
       '',
       '¿Qué más agregarías a esa lista?',
       '',
-      'Transparencia: soy fundador de Olivera Tech, que ofrece correo con dominio con pago en bolivianos por QR.',
+      'Transparencia: fundé Olivera Tech, que ofrece correo con dominio con pago en bolivianos por QR.',
     ].join('\n'),
     firstComment: `Fuente del dato: Mapeo TIC Bolivia 2026 (Fundación Emprender Futuro). Si quieres cotizar tu correo con dominio: ${link(U('startups_2026', 3))}`,
     hashtags: ['#Startups', '#Bolivia', '#Emprendimiento'],
@@ -250,7 +268,7 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
       '2. Doble verificación obligatoria desde el día uno.',
       '3. Una lista de qué cuentas y herramientas tiene cada quien, y quién las revoca cuando se va.',
       '',
-      'Soy Carlos Olivera Terrazas, emprendedor tecnológico y CTO. Fui director ejecutivo de AGETIC y CTO de DATEC LATAM. Hoy construyo Olivera Tech, que ofrece esto a pymes bolivianas.',
+      `Soy ${nameOf(owner)}. ${sentence(bioOf(owner))} Hoy construyo Olivera Tech, que ofrece esto a pymes bolivianas.`,
       '',
       '¿Cuál de las tres decisiones te falta?',
     ].join('\n'),
@@ -258,7 +276,7 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
     hashtags: ['#Liderazgo', '#Bolivia', '#Pymes'],
     utm: U('dia_uno_equipos', 4),
     notes: [
-      'VALIDAR CON CARLOS: que la frase de apertura refleje su experiencia. Usa solo la bio aprobada (AGETIC, DATEC LATAM); no añadir cargos ni opiniones de gobierno electrónico.',
+      'VALIDAR CON LA PERSONA RESPONSABLE: que la frase de apertura refleje su experiencia. Nombre y bio salen de OT_OWNER_NAME y OT_OWNER_BIO (la bio que aprobó); no añadir cargos ni opiniones.',
     ],
   },
   {
@@ -276,13 +294,13 @@ export const LINKEDIN_POSTS: readonly PostCopy[] = [
       '',
       '¿Cuál de las tres tiene tu empresa hoy?',
       '',
-      'Transparencia: soy fundador de Olivera Tech, que ofrece correo con dominio para pymes con pago en bolivianos por QR.',
+      'Transparencia: fundé Olivera Tech, que ofrece correo con dominio para pymes con pago en bolivianos por QR.',
     ].join('\n'),
     firstComment: `Si necesitas ordenar esto con un correo con dominio propio, puedes preguntar en el chat: ${link(U('seguridad_basica', 6))}`,
     hashtags: ['#Ciberseguridad', '#Pymes', '#Bolivia'],
     utm: U('seguridad_basica', 6),
     notes: [
-      'Ángulo 4 de los medios, adaptado a LinkedIn. Carlos confirma que «veo evitables» refleja su criterio.',
+      'Ángulo 4 de los medios, adaptado a LinkedIn. La persona responsable confirma que «veo evitables» refleja su criterio.',
     ],
   },
 ];
@@ -294,27 +312,29 @@ export interface MessageCopy {
   notes: string[];
 }
 
-/** Messages Carlos may send to people HE names. Placeholders are filled by Carlos; no contact data is stored. */
-export const OUTREACH_MESSAGES: readonly MessageCopy[] = [
+/** Messages the owner may send to people THEY name. Placeholders are filled by a human; no contact data is stored. */
+export const outreachMessages = (owner: Owner = NO_OWNER): readonly MessageCopy[] => [
   {
     id: 'a-directo',
     title: 'Mensaje A · dueño de agencia, software o tienda en línea',
     body: [
-      'Hola {{nombre}}, soy Carlos Olivera. Estoy lanzando Olivera Tech, una empresa pequeña que ayuda a equipos de {{tipo_de_empresa}} a pasar del @gmail a un correo con su propio dominio, pagando en bolivianos por QR.',
+      `Hola {{nombre}}, soy ${nameOf(owner)}. Estoy lanzando Olivera Tech, una empresa pequeña que ayuda a equipos de {{tipo_de_empresa}} a pasar del @gmail a un correo con su propio dominio, pagando en bolivianos por QR.`,
       '',
       'Antes de venderle nada a nadie, estoy hablando con dueños como tú para entender cómo lo resuelven hoy. ¿Te parece si te hago 5 preguntas en una llamada de 20 minutos?',
       '',
       'Si prefieres, escríbeme por aquí o a hola@oliveratech.com. Gracias.',
     ].join('\n'),
-    notes: ['Solo para contactos que Carlos nombra. No incluye precios ni enlaces: primero la conversación.'],
+    notes: [
+      'Solo para contactos que la persona responsable nombra. No incluye precios ni enlaces: primero la conversación.',
+    ],
   },
   {
     id: 'b-referencia',
     title: 'Mensaje B · pedir una presentación',
     body: [
-      'Hola {{nombre}}, soy Carlos Olivera. Estoy validando una idea para equipos pequeños de tecnología y negocios digitales que todavía usan un @gmail para la empresa.',
+      `Hola {{nombre}}, soy ${nameOf(owner)}. Estoy validando una idea para equipos pequeños de tecnología y negocios digitales que todavía usan un @gmail para la empresa.`,
       '',
-      '¿Conoces a alguien con una agencia, una empresa de software o una tienda en línea de 3 a 15 personas que quiera conversar 20 minutos conmigo? No vendo nada en esa llamada: quiero aprender.',
+      '¿Conoces a alguien con una agencia, una empresa de software o una tienda en línea pequeña que quiera conversar 20 minutos conmigo? No vendo nada en esa llamada: quiero aprender.',
       '',
       'Puedes responderme por aquí o escribir a hola@oliveratech.com. Gracias por el tiempo.',
     ].join('\n'),
@@ -328,7 +348,7 @@ export const OUTREACH_MESSAGES: readonly MessageCopy[] = [
       '',
       'Si te sirve, puedo contarte cómo lo estamos resolviendo en Olivera Tech para equipos pequeños. Escríbeme por aquí o a hola@oliveratech.com cuando quieras.',
     ].join('\n'),
-    notes: ['Solo a quien ya interactuó. Carlos lo envía; el agente no.'],
+    notes: ['Solo a quien ya interactuó. La persona responsable lo envía; el agente no.'],
   },
 ];
 
@@ -355,29 +375,36 @@ export const INTERVIEW_RECORD_FIELDS: readonly string[] = [
   'frases textuales útiles',
 ];
 
-export const INTERVIEW_INVITES: readonly MessageCopy[] = [
+export const interviewInvites = (owner: Owner = NO_OWNER): readonly MessageCopy[] => [
   {
     id: 'invitacion-corta',
     title: 'Invitación a entrevista · versión corta',
     body: [
-      'Hola {{nombre}}, soy Carlos Olivera. Estoy hablando con dueños de agencias, empresas de software y tiendas en línea para entender cómo manejan el correo y las herramientas de su equipo.',
+      `Hola {{nombre}}, soy ${nameOf(owner)}. Estoy hablando con dueños de agencias, empresas de software y tiendas en línea para entender cómo manejan el correo y las herramientas de su equipo.`,
       '',
       '¿Me regalas 20 minutos esta semana? No te voy a vender nada; quiero aprender de tu experiencia. Si quieres, tomo notas sin tu nombre.',
       '',
       'Respóndeme por aquí o escribe a hola@oliveratech.com. Gracias.',
     ].join('\n'),
-    notes: ['Envía Carlos a las personas que él elige. 10 entrevistas en paralelo; no bloquean el arranque.'],
+    notes: [
+      'Lo envía la persona responsable a quien elige. Las entrevistas corren en paralelo y no bloquean el arranque.',
+    ],
   },
   {
     id: 'invitacion-contexto',
     title: 'Invitación a entrevista · versión con contexto',
     body: [
-      'Hola {{nombre}}, soy Carlos Olivera, fundador de Olivera Tech: una empresa pequeña, operada con agentes de IA y una persona que aprueba, que ayuda a pymes a tener correo con su propio dominio.',
+      `Hola {{nombre}}, soy ${nameOf(owner)}, de Olivera Tech: una empresa pequeña, operada con agentes de IA y una persona que aprueba, que ayuda a pymes a tener correo con su propio dominio.`,
       '',
       'Antes de ofrecer nada quiero escuchar a dueños de {{tipo_de_empresa}}: qué usan hoy, cómo pagan sus herramientas y qué les daría confianza al comprar. Son 20 minutos, sin compromiso de compra.',
       '',
       '¿Qué día te acomoda? Puedes responder aquí o a hola@oliveratech.com.',
     ].join('\n'),
-    notes: ['Declara la IA con transparencia, como se decidió el 6 dic 2026.'],
+    notes: ['Declara la IA con transparencia, como decidió el directorio.'],
   },
 ];
+
+/** The copy bank with {{placeholders}} for the sender (what tests and exports without config see). */
+export const LINKEDIN_POSTS = linkedinPosts();
+export const OUTREACH_MESSAGES = outreachMessages();
+export const INTERVIEW_INVITES = interviewInvites();

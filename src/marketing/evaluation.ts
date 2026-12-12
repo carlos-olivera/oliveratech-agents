@@ -1,4 +1,4 @@
-import { FUNNEL_EVENTS, type FunnelEvent } from './policy.js';
+import { FUNNEL_EVENTS, type CycleDecisionRules, type FunnelEvent } from './policy.js';
 
 /**
  * Attribution and cycle evaluation. Input is the platform's read-only `get_acquisition_funnel` tool
@@ -110,47 +110,52 @@ export type CycleDecision =
 
 export const DECISION_TEXT: Record<CycleDecision, string> = {
   continue_within_cap:
-    'Seguir dentro del tope de USD 50 al mes (solo Google). Subir el tope exige un nuevo voto del directorio.',
+    'Seguir dentro del tope mensual aprobado (solo Google). Subir el tope exige un nuevo voto del directorio.',
   fix_friction_or_trust:
     'Corregir la fricción o la confianza (web, factura, QR, onboarding) antes de seguir.',
   continue_fix_weak_point: 'Seguir y corregir el punto débil del embudo (mensaje, confianza o precio).',
   change_message_or_subsegment:
-    'Plantear un cambio de mensaje o de subsegmento (no de tope). Requiere aprobación de Carlos antes de empezar el ciclo siguiente.',
+    'Plantear un cambio de mensaje o de subsegmento (no de tope). Requiere aprobación de la persona responsable antes de empezar el ciclo siguiente.',
   stop_and_revalidate:
-    'Parar y volver a validar: no hubo ninguna cotización válida. Requiere aprobación de Carlos antes de empezar el ciclo siguiente.',
+    'Parar y volver a validar: no hubo ninguna cotización válida. Requiere aprobación de la persona responsable antes de empezar el ciclo siguiente.',
   continue_observing: 'Aún no hay señal suficiente; seguir con el mismo plan y medir.',
   no_data: 'No se pudo leer la atribución por UTM; no hay base para decidir.',
 };
 
-/** Decisions that stop the loop at the niche phase until Carlos approves a proposal. */
-export const NEEDS_CARLOS_BEFORE_NEXT_CYCLE: readonly CycleDecision[] = [
+/** Decisions that stop the loop at the niche phase until the owner approves a proposal. */
+export const NEEDS_OWNER_BEFORE_NEXT_CYCLE: readonly CycleDecision[] = [
   'change_message_or_subsegment',
   'stop_and_revalidate',
 ];
 
 /**
- * Decision rules at day 28 (brief §4; a guide, not a standard). Order matters: the first match wins.
- * Totals are cycle-to-date, attributed or not (an unattributed quote still came from the cycle's work).
+ * Decision rules at the end of the cycle (a guide, not a standard; thresholds from the configured policy,
+ * `AdPolicy.cycleDecision`). Order matters: the first match wins. Totals are cycle-to-date, attributed or
+ * not (an unattributed quote still came from the cycle's work).
  */
-export function decideCycle(t: Counts): { decision: CycleDecision; reason: string } {
-  if (t.quote_created >= 10 && t.charge_qr_issued >= 3 && t.payment_confirmed >= 2)
+export function decideCycle(t: Counts, r: CycleDecisionRules): { decision: CycleDecision; reason: string } {
+  if (
+    t.quote_created >= r.continue.quoteCreated &&
+    t.charge_qr_issued >= r.continue.chargeQrIssued &&
+    t.payment_confirmed >= r.continue.paymentConfirmed
+  )
     return {
       decision: 'continue_within_cap',
       reason: `${t.quote_created} cotizaciones, ${t.charge_qr_issued} QR y ${t.payment_confirmed} pagos.`,
     };
   if (t.quote_created === 0)
     return { decision: 'stop_and_revalidate', reason: 'Ninguna cotización válida (quote_created = 0).' };
-  if (t.quote_started >= 10 && t.payment_confirmed < 2)
+  if (t.quote_started >= r.friction.quoteStarted && t.payment_confirmed < r.friction.paymentsBelow)
     return {
       decision: 'fix_friction_or_trust',
       reason: `${t.quote_started} cotizaciones iniciadas pero ${t.payment_confirmed} pagos.`,
     };
-  if (t.quote_created >= 3 && t.charge_qr_issued >= 1)
+  if (t.quote_created >= r.weakPoint.quoteCreated && t.charge_qr_issued >= r.weakPoint.chargeQrIssued)
     return {
       decision: 'continue_fix_weak_point',
       reason: `${t.quote_created} cotizaciones y ${t.charge_qr_issued} QR emitidos.`,
     };
-  if (t.quote_created < 5)
+  if (t.quote_created < r.changeMessageBelow)
     return {
       decision: 'change_message_or_subsegment',
       reason: `Solo ${t.quote_created} cotizaciones creadas.`,

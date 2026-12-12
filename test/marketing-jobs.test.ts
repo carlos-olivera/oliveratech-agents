@@ -11,6 +11,7 @@ import { marketingRuntimeFrom } from '../src/marketing/runtime.js';
 import { createHarness, simEnv, type Harness } from './support/harness.js';
 import { ROLE_TOOLS } from '../src/config/roles.js';
 import { emptyCounts } from '../src/marketing/evaluation.js';
+import { DEFAULT_AD_POLICY } from '../src/marketing/policy.js';
 
 const MON_0900 = new Date('2026-12-07T13:00:00Z'); // Monday 09:00 America/La_Paz
 const get = (name: string) => JOBS.find((j) => j.name === name)!;
@@ -184,30 +185,101 @@ describe('marketing jobs through the orchestrator (simulated platform, no model)
 });
 
 describe('configuration of the ad guardrails', () => {
-  it('defaults are safe: cap 0, tranche 0, no credentials, no LinkedIn cadence', () => {
+  it('defaults are safe: cap 0, no permanent cap, tranche 0, no credentials, no LinkedIn cadence', () => {
     const c = loadConfig(simEnv());
     expect(c).toMatchObject({
       adSpendCapUsd: 0,
       adTranche: 0,
-      adCacMaxUsd: 21,
+      adCacMaxUsd: DEFAULT_AD_POLICY.defaultCacMaxUsd,
       googleAdsConfigured: false,
       linkedinPostsPerWeek: 0,
+      ownerName: null,
+      ownerBio: null,
     });
+    expect(c.adPolicy).toEqual(DEFAULT_AD_POLICY);
+    expect(c.adPolicy.permanentMonthlyCapUsd).toBe(0);
+    expect(c.adPolicy.tranche1CapUsd).toBe(0);
+  });
+
+  it('reads the ad policy from the environment: caps, a validated JSON override, never echoing values', () => {
+    const c = loadConfig(
+      simEnv({
+        OT_AD_PERMANENT_CAP_USD: '100',
+        OT_AD_TRANCHE1_USD: '40',
+        OT_AD_POLICY_JSON: JSON.stringify({
+          fxBufferPct: 12,
+          gates: { minClicks: 70 },
+          autoPause: { cplOver: { usd: 9 } },
+          defaultCacMaxUsd: 18,
+          cycleDecision: { changeMessageBelow: 3 },
+        }),
+      }),
+    );
+    expect(c.adPolicy).toMatchObject({ permanentMonthlyCapUsd: 100, tranche1CapUsd: 40, fxBufferPct: 12 });
+    // Nested objects are merged key by key.
+    expect(c.adPolicy.gates).toEqual({ ...DEFAULT_AD_POLICY.gates, minClicks: 70 });
+    expect(c.adPolicy.autoPause.cplOver).toEqual({ ...DEFAULT_AD_POLICY.autoPause.cplOver, usd: 9 });
+    expect(c.adPolicy.cycleDecision.changeMessageBelow).toBe(3);
+    // The CAC default follows the policy unless OT_AD_CAC_MAX_USD is set.
+    expect(c.adCacMaxUsd).toBe(18);
+    expect(c.adPolicy.cycleDecision.continue).toEqual(DEFAULT_AD_POLICY.cycleDecision.continue);
+    // The marketing runtime carries the same policy.
+    expect(marketingRuntimeFrom(c).adConfig.policy).toBe(c.adPolicy);
+
+    expect(() => loadConfig(simEnv({ OT_AD_POLICY_JSON: '{not json' }))).toThrow(
+      /OT_AD_POLICY_JSON: must be valid JSON/,
+    );
+    expect(() => loadConfig(simEnv({ OT_AD_POLICY_JSON: '{"permanentMonthlyCapUsd": 500}' }))).toThrow(
+      /OT_AD_POLICY_JSON/,
+    );
+    expect(() => loadConfig(simEnv({ OT_AD_POLICY_JSON: '{"fxBufferPct": -1}' }))).toThrow(
+      /OT_AD_POLICY_JSON/,
+    );
+    let msg = '';
+    try {
+      loadConfig(simEnv({ OT_AD_POLICY_JSON: '{"gates": {"secretish": 123456789}}' }));
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).toMatch(/OT_AD_POLICY_JSON/);
+    expect(msg).not.toContain('123456789');
+    expect(() => loadConfig(simEnv({ OT_AD_PERMANENT_CAP_USD: '20', OT_AD_TRANCHE1_USD: '40' }))).toThrow(
+      /OT_AD_TRANCHE1_USD: must not exceed OT_AD_PERMANENT_CAP_USD/,
+    );
+  });
+
+  it('reads the optional sender of signed drafts', () => {
+    const c = loadConfig(
+      simEnv({ OT_OWNER_NAME: ' Ana Pérez ', OT_OWNER_BIO: 'Trabajo con equipos de tecnología.' }),
+    );
+    expect(c).toMatchObject({ ownerName: 'Ana Pérez', ownerBio: 'Trabajo con equipos de tecnología.' });
+    expect(marketingRuntimeFrom(c).owner).toEqual({
+      name: 'Ana Pérez',
+      bio: 'Trabajo con equipos de tecnología.',
+    });
+    expect(marketingRuntimeFrom().owner).toEqual({ name: null, bio: null });
+    expect(() => loadConfig(simEnv({ OT_OWNER_NAME: 'x'.repeat(81) }))).toThrow(/OT_OWNER_NAME/);
   });
 
   it('validates the tranche, the CAC and the all-or-none Google Ads credentials without echoing values', () => {
     const ok = loadConfig(
       simEnv({
-        OT_AD_SPEND_CAP_USD: '50',
+        OT_AD_SPEND_CAP_USD: '100',
+        OT_AD_PERMANENT_CAP_USD: '100',
+        OT_AD_TRANCHE1_USD: '40',
         OT_AD_TRANCHE: '1',
-        OT_AD_CAC_MAX_USD: '15',
+        OT_AD_CAC_MAX_USD: '12',
         OT_LINKEDIN_POSTS_PER_WEEK: '2',
       }),
     );
-    expect(ok).toMatchObject({ adSpendCapUsd: 50, adTranche: 1, adCacMaxUsd: 15, linkedinPostsPerWeek: 2 });
+    expect(ok).toMatchObject({ adSpendCapUsd: 100, adTranche: 1, adCacMaxUsd: 12, linkedinPostsPerWeek: 2 });
     expect(() => loadConfig(simEnv({ OT_AD_TRANCHE: '2' }))).toThrow(/OT_AD_TRANCHE/);
     expect(() => loadConfig(simEnv({ OT_AD_TRANCHE: '1' }))).toThrow(
       /OT_AD_TRANCHE=1 needs OT_AD_SPEND_CAP_USD/,
+    );
+    // A released tranche also needs the permanent cap and tranche 1 to be configured.
+    expect(() => loadConfig(simEnv({ OT_AD_TRANCHE: '1', OT_AD_SPEND_CAP_USD: '100' }))).toThrow(
+      /OT_AD_TRANCHE=1 needs OT_AD_PERMANENT_CAP_USD > 0 and OT_AD_TRANCHE1_USD > 0/,
     );
     const secret = 'super-secret-developer-token';
     let msg = '';

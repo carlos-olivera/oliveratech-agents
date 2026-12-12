@@ -6,13 +6,20 @@ import { type Draft } from './drafts.js';
 import {
   decideCycle,
   DECISION_TEXT,
-  NEEDS_CARLOS_BEFORE_NEXT_CYCLE,
+  NEEDS_OWNER_BEFORE_NEXT_CYCLE,
   totalsOf,
   type AcquisitionReport,
   type Counts,
   type CycleDecision,
 } from './evaluation.js';
-import { generateMaterialPack, generateStrategyDraft, packHasErrors, type PriceMap } from './generators.js';
+import type { Owner } from './content.js';
+import {
+  generateMaterialPack,
+  generateStrategyDraft,
+  packHasErrors,
+  type PackOptions,
+  type PriceMap,
+} from './generators.js';
 import { lintText } from './lint.js';
 import { CYCLE, DECISIONS } from './policy.js';
 
@@ -74,7 +81,7 @@ export function initialState(now: Date): CycleState {
     phaseEnteredAt: at,
     nicheId: DECISIONS.anchorNiche.id,
     history: [
-      { at, from: null, to: 'niche', note: 'Ciclo 1 iniciado (decisiones aprobadas el 6 dic 2026).' },
+      { at, from: null, to: 'niche', note: 'Ciclo 1 iniciado (decisiones aprobadas por el directorio).' },
     ],
     weeklyPackWeek: null,
     midReview: null,
@@ -116,14 +123,21 @@ export interface CycleDeps {
   dataDir: string;
   drafts: DraftStore;
   adConfig: AdConfig;
-  /** An ads adapter is installed (this PR ships none). */
+  /** An ads adapter is installed (none ships yet). */
   adapterAvailable: boolean;
   /** Price display strings from the platform's get_prices; only called if a template has {{price:…}}. */
   loadPrices: () => Promise<PriceMap>;
   /** Attribution by UTM from the platform; null when the tool is missing or fails. */
   loadAcquisition: (days: number) => Promise<AcquisitionReport | null>;
   linkedinPostsPerWeek?: number;
+  /** Sender of signed drafts (OT_OWNER_NAME / OT_OWNER_BIO). */
+  owner?: Owner;
 }
+
+const packOptions = (d: CycleDeps): PackOptions => ({
+  policy: d.adConfig.policy,
+  ...(d.owner ? { owner: d.owner } : {}),
+});
 
 const AD_KINDS = ['ad_campaign', 'ad_rsa'] as const;
 
@@ -166,9 +180,10 @@ const PRICE_PLACEHOLDER_RE = /\{\{price:/;
 
 async function materialize(s: CycleState, d: CycleDeps, log: string[]): Promise<boolean> {
   let prices: PriceMap = {};
-  const probe = generateMaterialPack(s.cycle, {});
+  const probe = generateMaterialPack(s.cycle, {}, packOptions(d));
   if (probe.some((p) => PRICE_PLACEHOLDER_RE.test(p.body))) prices = await d.loadPrices();
-  const pack = prices && Object.keys(prices).length > 0 ? generateMaterialPack(s.cycle, prices) : probe;
+  const pack =
+    prices && Object.keys(prices).length > 0 ? generateMaterialPack(s.cycle, prices, packOptions(d)) : probe;
   const bad = packHasErrors(pack);
   let created = 0;
   for (const p of pack) if ((await d.drafts.create(p)).created) created++;
@@ -183,7 +198,7 @@ async function materialize(s: CycleState, d: CycleDeps, log: string[]): Promise<
 function nicheProposalBody(s: CycleState): string {
   const p = s.previous!;
   return [
-    '> **BORRADOR.** Requiere la aprobación de Carlos antes de empezar el ciclo siguiente.',
+    '> **BORRADOR.** Requiere la aprobación de la persona responsable antes de empezar el ciclo siguiente.',
     '',
     `# Propuesta antes del ciclo ${s.cycle}`,
     '',
@@ -191,7 +206,7 @@ function nicheProposalBody(s: CycleState): string {
     '',
     DECISION_TEXT[p.decision],
     '',
-    '## Qué necesito de Carlos',
+    '## Qué necesito de la persona responsable',
     '',
     '- Elegir una opción: (a) cambiar el mensaje central, (b) enfocar un subsegmento del nicho ancla (agencias, software o tiendas en línea) o (c) pausar y repetir las entrevistas.',
     '- Aprobar este borrador con `pnpm marketing approve <id>` cuando haya decidido. Mientras tanto el ciclo no avanza y no se gasta nada.',
@@ -206,7 +221,7 @@ export async function advanceCycle(s: CycleState, d: CycleDeps): Promise<string[
   for (let step = 0; step < 8; step++) {
     switch (s.phase) {
       case 'niche': {
-        if (s.cycle > 1 && s.previous && NEEDS_CARLOS_BEFORE_NEXT_CYCLE.includes(s.previous.decision)) {
+        if (s.cycle > 1 && s.previous && NEEDS_OWNER_BEFORE_NEXT_CYCLE.includes(s.previous.decision)) {
           const id = `niche-proposal-c${s.cycle}`;
           const { draft } = await d.drafts.create({
             id,
@@ -218,19 +233,24 @@ export async function advanceCycle(s: CycleState, d: CycleDeps): Promise<string[
           });
           if (draft.status !== 'approved') {
             s.blockers.push(
-              `Esperando a Carlos: aprobar el borrador ${id} para empezar el ciclo ${s.cycle}.`,
+              `Esperando a la persona responsable: aprobar el borrador ${id} para empezar el ciclo ${s.cycle}.`,
             );
-            log.push(`Ciclo ${s.cycle}: detenido en «nicho» hasta que Carlos apruebe ${id}.`);
+            log.push(`Ciclo ${s.cycle}: detenido en «nicho» hasta que la persona responsable apruebe ${id}.`);
             return log;
           }
-          go(s, 'strategy', d.now, `Propuesta ${id} aprobada por ${draft.decidedBy ?? 'Carlos'}.`);
+          go(
+            s,
+            'strategy',
+            d.now,
+            `Propuesta ${id} aprobada por ${draft.decidedBy ?? 'la persona responsable'}.`,
+          );
         } else {
           go(s, 'strategy', d.now, `Nicho ancla confirmado: ${DECISIONS.anchorNiche.label}.`);
         }
         break;
       }
       case 'strategy': {
-        const { created } = await d.drafts.create(generateStrategyDraft(s.cycle, s.previous));
+        const { created } = await d.drafts.create(generateStrategyDraft(s.cycle, s.previous, packOptions(d)));
         if (created) log.push(`Estrategia del ciclo ${s.cycle}: borrador creado.`);
         go(s, 'material', d.now, 'Estrategia redactada.');
         break;
@@ -268,7 +288,7 @@ export async function advanceCycle(s: CycleState, d: CycleDeps): Promise<string[
           const rep = await d.loadAcquisition(Math.min(90, day + 1));
           if (rep) {
             const t = totalsOf(rep);
-            const r = decideCycle(t);
+            const r = decideCycle(t, d.adConfig.policy.cycleDecision);
             s.midReview = {
               cycle: s.cycle,
               kind: 'mid',
@@ -279,7 +299,8 @@ export async function advanceCycle(s: CycleState, d: CycleDeps): Promise<string[
             };
             s.evaluations.push(s.midReview);
             log.push(`Revisión a los ${CYCLE.midReviewDays} días: ${r.decision}. ${r.reason}`);
-          } else s.blockers.push('Revisión del día 14 pendiente: no hay atribución por UTM.');
+          } else
+            s.blockers.push(`Revisión del día ${CYCLE.midReviewDays} pendiente: no hay atribución por UTM.`);
         }
         if (day >= CYCLE.days) go(s, 'evaluate', d.now, `Día ${day}: toca la evaluación final.`);
         else return log;
@@ -314,7 +335,7 @@ export async function advanceCycle(s: CycleState, d: CycleDeps): Promise<string[
             kind: 'final',
             at: d.now.toISOString(),
             days: day,
-            ...decideCycle(t),
+            ...decideCycle(t, d.adConfig.policy.cycleDecision),
             totals: t,
           };
         }
@@ -358,7 +379,8 @@ async function weeklyPack(s: CycleState, d: CycleDeps, log: string[]): Promise<v
     lint: lintText(body, { audience: 'internal' }),
   });
   s.weeklyPackWeek = week;
-  if (created) log.push(`Paquete semanal ${week}: borrador creado (${pending.length} pendientes de Carlos).`);
+  if (created)
+    log.push(`Paquete semanal ${week}: borrador creado (${pending.length} pendientes de revisión).`);
 }
 
 function weeklyPackBody(
@@ -371,13 +393,13 @@ function weeklyPackBody(
   const ads = s.adsStatus;
   const cadence = d.linkedinPostsPerWeek ?? 0;
   const lines = [
-    '> **BORRADOR.** Resumen para CoFundador. Nada de esto se publica, se envía ni se paga sin Carlos.',
+    '> **BORRADOR.** Resumen para el directorio. Nada de esto se publica, se envía ni se paga sin la persona responsable.',
     '',
     `# Paquete semanal · semana del ${week} · ciclo ${s.cycle} (día ${cycleDay(s, d.now)} de ${CYCLE.days})`,
     '',
     `Fase actual: **${s.phase}**.`,
     '',
-    '## Borradores pendientes de Carlos',
+    '## Borradores pendientes de revisión',
     '',
     ...(pending.length > 0
       ? pending.map(
@@ -399,13 +421,13 @@ function weeklyPackBody(
     '## LinkedIn',
     '',
     cadence > 0
-      ? `- Ritmo fijado por Carlos: ${cadence} publicaciones por semana. Los borradores aprobados se usan en orden; si se acaban, se pide un banco nuevo.`
-      : '- Ritmo pendiente de que Carlos lo fije (OT_LINKEDIN_POSTS_PER_WEEK). No se agenda nada.',
+      ? `- Ritmo fijado por la persona responsable: ${cadence} publicaciones por semana. Los borradores aprobados se usan en orden; si se acaban, se pide un banco nuevo.`
+      : '- Ritmo pendiente de definir (OT_LINKEDIN_POSTS_PER_WEEK). No se agenda nada.',
     '',
-    '## Lo que Carlos debe hacer',
+    '## Lo que debe hacer la persona responsable',
     '',
     '- Revisar y aprobar o rechazar los borradores pendientes (`pnpm marketing list`).',
-    '- Hacer las 10 entrevistas en paralelo (guion e invitaciones listos).',
+    '- Hacer las entrevistas de validación en paralelo (guion e invitaciones listos).',
     '- Abrir la cuenta de Google Ads, cargar el pago, dar acceso por API y liberar el tramo 1 cuando quiera empezar la pauta.',
   ];
   return lines.join('\n');

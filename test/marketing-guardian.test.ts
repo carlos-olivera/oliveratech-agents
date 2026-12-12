@@ -6,13 +6,16 @@ import type { AdsPlatform } from '../src/marketing/ads/gateway.js';
 import type { AccountSnapshot, AdConfig, CampaignMetrics } from '../src/marketing/ads/guard.js';
 import { emptyCounts, type AcquisitionReport } from '../src/marketing/evaluation.js';
 import { loadAdsState, runGuardian, type GuardianDeps } from '../src/marketing/guardian.js';
+import { TEST_AD_POLICY } from './support/ad-policy.js';
 
 const NOW = new Date('2026-12-07T12:00:00Z'); // Monday
+// Fictitious policy: permanent cap 100, tranche 1 = 40 (see test/support/ad-policy.ts).
 const cfg = (o: Partial<AdConfig> = {}): AdConfig => ({
-  capEnvUsd: 50,
+  capEnvUsd: 100,
   tranche: 1,
-  cacMaxUsd: 21,
+  cacMaxUsd: 15,
   hasCredentials: true,
+  policy: TEST_AD_POLICY,
   ...o,
 });
 const camp = (o: Partial<CampaignMetrics> = {}): CampaignMetrics => ({
@@ -22,7 +25,7 @@ const camp = (o: Partial<CampaignMetrics> = {}): CampaignMetrics => ({
   adStatus: 'APPROVED',
   spendUsd: 5,
   clicks: 20,
-  dailyBudgetUsd: 0.59,
+  dailyBudgetUsd: 0.5,
   daysLive: 6,
   chatOpened: 0,
   quoteStarted: 0,
@@ -138,19 +141,19 @@ describe('ad guardian', () => {
     expect(p.calls).toEqual(['snapshot']);
     expect(out).toContain('tramo 1');
     const st = await loadAdsState(dir, '2026-12');
-    expect(st.lastSnapshot).toMatchObject({ mode: 'active', capUsd: 30, enabledCampaigns: 1 });
+    expect(st.lastSnapshot).toMatchObject({ mode: 'active', capUsd: 40, enabledCampaigns: 1 });
   });
 
   it('alarms at 50 % (digest only), 80 % and 100 % (human), each once per month', async () => {
-    const p = new Fake(snap({ spendMonthUsd: 14 }));
+    const p = new Fake(snap({ spendMonthUsd: 19 })); // 20.52 with the FX buffer = 51 % of 40
     expect(await runGuardian(deps(p))).toContain('🟢 Pauta al 50 %');
     expect(escalated).toEqual([]);
-    p.s = snap({ spendMonthUsd: 22 });
+    p.s = snap({ spendMonthUsd: 30 });
     await runGuardian(deps(p));
     expect(escalated).toEqual(['cap_80']);
     await runGuardian(deps(p));
     expect(escalated).toEqual(['cap_80']);
-    p.s = snap({ spendMonthUsd: 28 });
+    p.s = snap({ spendMonthUsd: 37.1 });
     const out = await runGuardian(deps(p));
     expect(out).toContain('pausada: month_cap_reached');
     expect(p.calls.some((c) => c.startsWith('pause:c1:month_cap_reached'))).toBe(true);
@@ -170,12 +173,12 @@ describe('ad guardian', () => {
     expect(p.calls.some((c) => c.startsWith('resume'))).toBe(false);
   });
 
-  it('stale attribution: pauses after 24 h without data', async () => {
+  it('stale attribution: pauses after the configured hours without data', async () => {
     acq = null;
     const p = new Fake(snap());
     await runGuardian(deps(p));
     expect(p.calls).toEqual(['snapshot']);
-    const later = new Date(NOW.getTime() + 25 * 3_600_000);
+    const later = new Date(NOW.getTime() + (TEST_AD_POLICY.stalePageViewHours + 1) * 3_600_000);
     const out = await runGuardian(deps(p, { now: later }));
     expect(out).toContain('stale_attribution');
     expect(p.calls).toContain('pause:c1:stale_attribution');
@@ -184,12 +187,12 @@ describe('ad guardian', () => {
   it('tranche 2 opens by itself when the gates pass, inside the approved cap', async () => {
     acq = rep({ page_view: 400, cta_chat_opened: 8, quote_started: 3 });
     const p = new Fake(
-      snap({ spendMonthUsd: 6, campaigns: [camp({ spendUsd: 60, clicks: 80, adStatus: 'APPROVED' })] }),
+      snap({ spendMonthUsd: 6, campaigns: [camp({ spendUsd: 60, clicks: 120, adStatus: 'APPROVED' })] }),
     );
-    // 60 USD for 80 clicks = 0.75 CPC; 8/80 = 10 % click→chat; page views > 0.
+    // 60 for 120 clicks = 0.5 CPC; 8/120 = 6.7 % click→chat; page views > 0.
     const out = await runGuardian(deps(p));
-    expect(out).toContain('el tramo 2 abre hasta USD 50,00');
+    expect(out).toContain('el tramo 2 abre hasta USD 100,00');
     expect((await loadAdsState(dir, '2026-12')).tranche2OpenAt).toBe(NOW.toISOString());
-    expect(p.calls).toContain('budget:c1:0.99');
+    expect(p.calls).toContain('budget:c1:1.64');
   });
 });

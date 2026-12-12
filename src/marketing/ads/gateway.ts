@@ -1,4 +1,3 @@
-import { AD_POLICY } from '../policy.js';
 import {
   checkActivation,
   isNeverReactivate,
@@ -90,7 +89,7 @@ export class GuardedAds {
       .reduce((a, c) => a + c.dailyBudgetUsd, 0);
     if (others + usd > this.caps.platformDailyBudgetUsd + 0.005)
       throw new AdGuardError('budget_total_over_cap');
-    if (snap.campaigns.filter((c) => c.status === 'ENABLED').length > AD_POLICY.campaignsMax)
+    if (snap.campaigns.filter((c) => c.status === 'ENABLED').length > this.cfg.policy.campaignsMax)
       throw new AdGuardError('too_many_campaigns');
     await p.setDailyBudgetUsd(id, usd);
   }

@@ -24,6 +24,7 @@ import {
   type AcquisitionReport,
 } from '../src/marketing/evaluation.js';
 import { sampleAcquisition } from '../src/sim/platform.js';
+import { TEST_AD_POLICY } from './support/ad-policy.js';
 
 const D0 = new Date('2026-12-07T12:00:00Z'); // Monday 08:00 La Paz
 const day = (n: number) => new Date(D0.getTime() + n * 86_400_000);
@@ -31,8 +32,9 @@ const day = (n: number) => new Date(D0.getTime() + n * 86_400_000);
 const adCfg = (o: Partial<AdConfig> = {}): AdConfig => ({
   capEnvUsd: 0,
   tranche: 0,
-  cacMaxUsd: 21,
+  cacMaxUsd: 15,
   hasCredentials: false,
+  policy: TEST_AD_POLICY,
   ...o,
 });
 
@@ -70,17 +72,17 @@ describe('acquisition parsing and decisions', () => {
     expect(groupBy(r.rows, (x) => x.source).map((g) => g.key)).toEqual(['linkedin', 'google']);
   });
 
-  it('decision rules at day 28 (first match wins)', () => {
+  it('decision rules at the end of the cycle, from the configured thresholds (first match wins)', () => {
     const t = (o: Partial<ReturnType<typeof emptyCounts>>) =>
-      decideCycle({ ...emptyCounts(), ...o }).decision;
-    expect(t({ quote_created: 10, charge_qr_issued: 3, payment_confirmed: 2 })).toBe('continue_within_cap');
+      decideCycle({ ...emptyCounts(), ...o }, TEST_AD_POLICY.cycleDecision).decision;
+    expect(t({ quote_created: 12, charge_qr_issued: 4, payment_confirmed: 3 })).toBe('continue_within_cap');
     expect(t({ quote_created: 0 })).toBe('stop_and_revalidate');
-    expect(t({ quote_created: 4, quote_started: 12, charge_qr_issued: 1, payment_confirmed: 0 })).toBe(
+    expect(t({ quote_created: 5, quote_started: 13, charge_qr_issued: 1, payment_confirmed: 0 })).toBe(
       'fix_friction_or_trust',
     );
-    expect(t({ quote_created: 3, quote_started: 4, charge_qr_issued: 1 })).toBe('continue_fix_weak_point');
-    expect(t({ quote_created: 2 })).toBe('change_message_or_subsegment');
-    expect(t({ quote_created: 6 })).toBe('continue_observing');
+    expect(t({ quote_created: 4, quote_started: 5, charge_qr_issued: 1 })).toBe('continue_fix_weak_point');
+    expect(t({ quote_created: 3 })).toBe('change_message_or_subsegment');
+    expect(t({ quote_created: 7 })).toBe('continue_observing');
   });
 });
 
@@ -92,7 +94,7 @@ describe('cycle state machine', () => {
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'ot-cycle-'));
     drafts = new DraftStore(dir);
-    acq = report({ quote_created: 12, charge_qr_issued: 4, payment_confirmed: 2 });
+    acq = report({ quote_created: 12, charge_qr_issued: 4, payment_confirmed: 3 });
     priceCalls = 0;
   });
   afterEach(async () => rm(dir, { recursive: true, force: true }));
@@ -187,7 +189,7 @@ describe('cycle state machine', () => {
     expect(s.startedAt).toBe(day(28).toISOString());
   });
 
-  it('a bad cycle stops at the niche phase until Carlos approves the proposal', async () => {
+  it('a bad cycle stops at the niche phase until the owner approves the proposal', async () => {
     acq = report({ quote_created: 0 });
     const s = initialState(D0);
     await advanceCycle(s, deps(D0));
@@ -199,7 +201,7 @@ describe('cycle state machine', () => {
     await advanceCycle(s, deps(day(29)));
     expect(s.phase).toBe('niche'); // still waiting; nothing was generated for cycle 2
     expect((await drafts.list({ cycle: 2, kind: 'linkedin_post' })).length).toBe(0);
-    await drafts.approve('niche-proposal-c2', 'carlos');
+    await drafts.approve('niche-proposal-c2', 'owner');
     await advanceCycle(s, deps(day(30)));
     expect(s.phase).toBe('execute');
     expect(s.cycle).toBe(2);
@@ -220,13 +222,13 @@ describe('cycle state machine', () => {
   });
 
   it('ads become active only when every condition holds, and approving copy is a human act', async () => {
-    const full = adCfg({ capEnvUsd: 50, tranche: 1, hasCredentials: true });
+    const full = adCfg({ capEnvUsd: 100, tranche: 1, hasCredentials: true });
     const s = initialState(D0);
     await advanceCycle(s, deps(D0, { adConfig: full, adapterAvailable: true }));
     expect(s.adsStatus).toMatchObject({ active: false, reasons: ['copy_not_approved'] });
     expect(await adCopyApproved(drafts, 1)).toBe(false);
     for (const d of await drafts.list({ cycle: 1 }))
-      if (d.kind === 'ad_campaign' || d.kind === 'ad_rsa') await drafts.approve(d.id, 'carlos');
+      if (d.kind === 'ad_campaign' || d.kind === 'ad_rsa') await drafts.approve(d.id, 'owner');
     expect(await adCopyApproved(drafts, 1)).toBe(true);
     await advanceCycle(s, deps(day(1), { adConfig: full, adapterAvailable: true }));
     expect(s.adsStatus).toMatchObject({ active: true, reasons: [] });
