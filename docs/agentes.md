@@ -99,7 +99,7 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
 ### ceo — resumen diario (supervisión)
 
 - **Hace:** tarea `ceo-daily-digest`: embudo, conversaciones, tareas abiertas, cotizaciones
-  abandonadas, preguntas sin respuesta → resumen y decisiones pendientes para Carlos. Con su identidad
+  abandonadas, preguntas sin respuesta → resumen y decisiones pendientes para la persona responsable. Con su identidad
   corre también `channel-usage-alarms` (ver [abajo](#alarmas-de-uso-de-canales)), que es código, no modelo.
 - **Herramientas:** `get_order`, `get_order_status`, `get_quote`, `get_ledger_summary`,
   `list_board_tasks`, `search_knowledge`, `get_policy`, `get_prices`, `escalate_to_human`,
@@ -124,7 +124,7 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
   `record_consent`, `log_interaction`, `send_message`, `get_funnel_stats`,
   `list_unanswered_questions`, `get_conversation_stats`, `get_acquisition_funnel`.
 - **Ciclo de captación:** tarea `marketing-cycle` (código, diaria): nicho → estrategia → material → pauta →
-  ejecutar → evaluar → reiniciar, siempre con **borradores** para Carlos. `get_acquisition_funnel` (solo lectura,
+  ejecutar → evaluar → reiniciar, siempre con **borradores** para aprobación humana. `get_acquisition_funnel` (solo lectura,
   opcional) da la atribución por UTM. Ver [captacion.md](captacion.md).
 - **Nunca:** pauta pagada (no hay herramientas de anuncios y el tope es 0), publicar copy sin aprobación,
   escribir a quien no dio consentimiento de marketing.

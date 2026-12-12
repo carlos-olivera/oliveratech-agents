@@ -1,13 +1,14 @@
 # Seguridad / Security
 
 > **English summary.** Report vulnerabilities privately (GitHub "Report a vulnerability" on this
-> repository). Do not open public issues for security problems and never include real tokens or customer
-> data in reports.
+> repository, or e-mail hola@oliveratech.com if you cannot use GitHub). Do not open public issues for
+> security problems and never include real tokens or customer data in reports.
 
 ## Cómo reportar
 
-Usa **"Report a vulnerability"** (GitHub Security Advisories) en este repositorio. No abras issues
-públicos para problemas de seguridad. Incluye pasos para reproducir con el **servidor simulado**
+Usa **"Report a vulnerability"** (GitHub Security Advisories) en este repositorio. Si no puedes usar
+GitHub, escribe a **hola@oliveratech.com** con el asunto «Seguridad». No abras issues públicos para
+problemas de seguridad. Incluye pasos para reproducir con el **servidor simulado**
 (`pnpm sim:server`) y nunca pegues tokens reales, claves ni datos de clientes.
 
 ## Alcance

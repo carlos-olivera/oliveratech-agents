@@ -8,7 +8,7 @@
 > authority). Kill switch: `OT_AGENTS_ENABLED=false`. Budgets cut runs hard and hand the conversation to a
 > human. Output guardrail blocks also escalate.
 
-Carlos Olivera Terrazas orquesta y supervisa a los agentes. No es el mostrador: los agentes atienden el
+Una persona responsable orquesta y supervisa a los agentes. No es el mostrador: los agentes atienden el
 día a día y las personas deciden lo que compromete al negocio.
 
 ## Política de envío
@@ -55,8 +55,8 @@ stateDiagram-v2
    ```bash
    pnpm approvals list
    pnpm approvals show apr_20261205_ab12cd34
-   pnpm approvals approve apr_20261205_ab12cd34 --by carlos
-   pnpm approvals reject  apr_20261205_ab12cd34 --by carlos --note "no escribir sin opt-in"
+   pnpm approvals approve apr_20261205_ab12cd34 --by <nombre>
+   pnpm approvals reject  apr_20261205_ab12cd34 --by <nombre> --note "no escribir sin opt-in"
    ```
 
 4. El orquestador reconstruye el grafo de agentes, carga el estado con `RunState.fromString`, aplica
@@ -94,7 +94,8 @@ está pendiente, el worker deja abierto el ítem de la cola; cuando se decide, l
 - **Máximo de turnos** (`OT_MAX_TURNS`): corta bucles y escala.
 - **Tope de pauta pagada** (`OT_AD_SPEND_CAP_USD`, por defecto 0): cualquier llamada relacionada con
   anuncios se rechaza por código. Con la pauta liberada, un guardián en código (tramos, tope diario, pausas
-  automáticas y alarmas al 50/80/100 %) la mantiene dentro de USD 50 al mes; ver [captacion.md](captacion.md).
+  automáticas y alarmas al 50/80/100 %) la mantiene dentro del tope mensual permanente configurado
+  (`OT_AD_PERMANENT_CAP_USD`); ver [captacion.md](captacion.md).
 - **Aprobación humana de los borradores de captación** (anuncios, LinkedIn, mensajes, entrevistas):
   `pnpm marketing approve <id> --by <persona>`. El código nunca publica, envía ni gasta.
 

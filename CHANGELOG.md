@@ -5,6 +5,27 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+Preparation for a public repository. Production behaviour is unchanged when the deployment sets the new
+variables below (budgets and ad policy now come from the environment).
+
+### Added
+
+- Ad policy from the environment: `OT_AD_PERMANENT_CAP_USD` and `OT_AD_TRANCHE1_USD` (default 0: nothing can
+  be spent) and an optional zod-validated `OT_AD_POLICY_JSON` override for the guardian thresholds and the
+  end-of-cycle decision rules. `OT_AD_SPEND_CAP_USD` still only lowers the permanent cap.
+- `OT_OWNER_NAME` / `OT_OWNER_BIO` (optional) sign outreach and the authority post; unset, the drafts keep
+  `{{tu_nombre}}` / `{{tu_bio}}` placeholders (a lint warning, never an error).
+- English README, `README.es.md`, `CONTRIBUTING.md` / `CONTRIBUTING.es.md`.
+
+### Changed
+
+- Code defaults for model budgets (`DEFAULT_BUDGET`, `ROLE_DEFAULT_BUDGET`) and for the ad policy are
+  illustrative; real limits are set with `OT_BUDGET_*` and the ad variables above.
+- `DECISIONS.maxLicencesWithoutApproval`, `NEEDS_OWNER_BEFORE_NEXT_CYCLE`; prompts, digests and drafts name a
+  role («la persona responsable», the board) instead of a person.
+- The vendor lint rule message: "Do not name third-party vendors (ElevenLabs) in marketing copy."
+- `LICENSE` and `package.json` author: Olivera Tech.
+
 ## [0.4.1] - 2026-12-11
 
 Fixes for WhatsApp agent behaviour seen in live sandbox runs. The approved policy is unchanged: on WhatsApp
@@ -75,11 +96,10 @@ attention offers the web link first and transfers to sales only if the customer 
 - T3 follow-up 2 (production-like run: P-WA link 3/3 but 0/3 charges; P-WA-LINK acceptance sent to sales):
   - Escalation right after `create_quote` (runs A/C): it was the per-run **budget cut**, not the prompt or a
     guardrail. A sales call resends the long prompt and the tool schemas (≈ 10–15k input tokens, cached tokens
-    included), so the default 60k tokens / USD 0.05 per run was crossed on the 4th–5th call; the orchestrator
+    included), so the general per-run default was crossed right after `create_quote`; the orchestrator
     escalated (`budget_cut:sales:run_*`, through the sales connection) and answered «Una persona del equipo
-    continuará…». New per-role defaults (`ROLE_DEFAULT_BUDGET`): `sales` 250k tokens / USD 0.20 per run,
-    6M tokens / USD 2 per day; `support` 250k / USD 0.20, 3M / USD 1. Global `OT_BUDGET_*` still override every
-    role; per-role variables still win. Model-cost ceiling: ≈ USD 127.5/month (was ≈ 52.5).
+    continuará…». New per-role defaults for sales and support (`ROLE_DEFAULT_BUDGET`, configurable). Global
+    `OT_BUDGET_*` still override every role; per-role variables still win.
   - Free-text amounts on WhatsApp (run B, «attention» escalation with no reply): sales answered with
     `get_prices` amounts in its final text; the worker's delivery policy held it (`free_text_amounts`) and
     escalated through the attention connection. Now: output guardrail `whatsapp_no_free_text_amounts`
@@ -140,13 +160,13 @@ Stacked on 0.3.0 (WhatsApp handoff). Works against the current platform; `get_ac
   `marketing-weekly-evaluation` (Monday 09:00 La Paz, joins the CEO digest).
 - Draft generation (never posted, sent or paid by code): Google Ads search campaign structure and RSA copy,
   LinkedIn posts, outreach and interview invitations, interview script and a UTM table. Lint gate (Google
-  brand rules, no ElevenLabs grant / Kaia Pay / Pay-Bo, prices only from `get_prices`, hola@ + web chat as
+  brand rules, no third-party vendor names / Kaia Pay / Pay-Bo, prices only from `get_prices`, hola@ + web chat as
   the only contact, UTM on every link), human-only approval through `pnpm marketing`.
 - UTM link builder and convention (`pnpm marketing utm`, `src/marketing/utm.ts`), UTM-only attribution.
-- Ad guardrails in code: permanent USD 50/month cap, tranche gating (30 → 50), daily budget at 60 % of the
-  daily cap with a 1.25× hard stop, 10 % FX/card buffer, auto-pause rules (CPC, cost per chat, CPL, CAC, no
-  chats, policy disapproval, broken tracking, ledger drift, payment failure), 50/80/100 % alarms, weekly
-  reallocation ≤ 20 %. `GuardedAds` exposes only snapshot/pause/resume/setDailyBudget. No Google Ads adapter
+- Ad guardrails in code: a permanent monthly cap that the environment can lower but never raise, tranche
+  gating, a platform daily budget below the daily cap with a daily hard stop, an FX/card buffer, auto-pause
+  rules (CPC, cost per chat, CPL, CAC, no chats, policy disapproval, broken tracking, ledger drift, payment
+  failure), 50/80/100 % alarms and a bounded weekly reallocation. `GuardedAds` exposes only snapshot/pause/resume/setDailyBudget. No Google Ads adapter
   is included: zero ads-API calls today.
 - Optional read-only platform tool contract `get_acquisition_funnel` for `marketing` and `ceo` (sim included).
 - Jobs: `every: 'hourly'` and a fixed `at` slot (La Paz time) in job definitions.
@@ -215,8 +235,7 @@ against an older platform both degrade gracefully (tools are discovered over MCP
 
 ### Changed
 
-- Default daily budget per agent: USD 0.25 (was 1.00); per-run stays USD 0.05. Seven agents at their cap
-  every day stay under ≈ USD 52.5 per month of model spend.
+- Lower default daily model budget per agent (configurable with `OT_BUDGET_*`).
 - `attention` allow-list mirrors the platform's messaging work-queue tools (15 → 18). They are code-only:
   never offered to the model and never subject to human approval.
 - `OT_PLATFORM_MCP_URL` also accepts plain `http` for Railway private hostnames (`<service>.railway.internal`).

@@ -59,7 +59,7 @@ docker run --rm -p 8080:8080 -v "$PWD/data:/data" --env-file .env oliveratech-ag
    | `OT_MCP_TOKEN_ATTENTION`, `_SALES`, `_SUPPORT`                                           | obligatorios: un token **distinto** por agente, creado en la plataforma con `pnpm board create-agent <nombre> <rol>`         |
    | `OT_MCP_TOKEN_CEO`, `_FINANCE_SUPERVISOR`, `_MARKETING`, `_QA`                           | opcionales (sin token, sus tareas se saltan)                                                                                 |
    | `OT_AGENTS_ENABLED`                                                                      | `false` en el primer despliegue                                                                                              |
-   | `OT_BUDGET_*`                                                                            | opcional; por defecto USD 0,05 por ejecución y USD 0,25 por día y agente; `sales` y `support` más ([costos.md](costos.md))   |
+   | `OT_BUDGET_*`                                                                            | recomendado: los valores por defecto del código son ilustrativos; define tus topes ([costos.md](costos.md))                  |
    | `OT_AD_SPEND_CAP_USD`                                                                    | `0` (la pauta se libera según [captacion.md](captacion.md))                                                                  |
    | `OT_WORKER_POLL_SECONDS`, `OT_WORKER_IDLE_POLL_SECONDS`, `OT_WORKER_MAX_ITEMS_PER_CYCLE` | opcionales (10, 30, 10)                                                                                                      |
    | `OT_WORKER_JOBS_CHECK_MINUTES`                                                           | opcional (15; `0` = no correr tareas desde el worker)                                                                        |
@@ -124,4 +124,4 @@ de idempotencia.
 No se publican montos internos. Estímalo con los precios públicos por segundo de Railway listados en
 [costos.md](costos.md#worker-en-railway) y tus propias mediciones. Supuesto de **orden de magnitud, a
 medir**: un worker Node en reposo usa alrededor de 0,1 vCPU y 150–250 MB de RAM, más un volumen de 1 GB.
-El gasto en modelos tiene su propio techo por presupuesto (USD 0,25 por día y agente por defecto).
+El gasto en modelos tiene su propio techo: la suma de los topes diarios por rol (`OT_BUDGET_*`).

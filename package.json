@@ -4,7 +4,7 @@
   "private": true,
   "description": "Agentic core of Olivera Tech: OpenAI Agents SDK orchestrator that operates the business through the oliveratech-platform MCP server.",
   "license": "MIT",
-  "author": "Carlos Olivera Terrazas",
+  "author": "Olivera Tech",
   "repository": "github:carlos-olivera/oliveratech-agents",
   "type": "module",
   "engines": {

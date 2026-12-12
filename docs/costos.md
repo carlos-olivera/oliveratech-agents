@@ -7,8 +7,8 @@
 > (knowledge base, prices, prompt caching), per-agent budgets with a hard cut, no paid ads in the first
 > milestone. Public list prices below were checked on 2026-12-05 at the linked sources; re-check before
 > relying on them. Example: one sales conversation ≈ USD 0.014 with the default models (assumed token counts).
-> Default model budget: USD 0.05 per run and USD 0.25 per day per agent, so 7 agents × USD 0.25 = at most
-> ≈ USD 52.5 per month of model spend if every agent hit its daily cap every day.
+> Model budgets (tokens and USD per run and per day, per role) are set in the environment; the code defaults
+> are illustrative. Real limits, monthly ceilings and ad budgets are not published.
 
 Precios **públicos de lista**, consultados el **5 de diciembre de 2026** en las fuentes enlazadas. Cambian:
 verifica el precio vigente antes de decidir. No se publican aquí montos internos (presupuesto, saldos ni costos de proveedores).
@@ -82,33 +82,37 @@ contexto variable al final) se pagan casi una sola vez.
   bloquea por código cualquier intento.
 - **Tareas de supervisión diarias o semanales**, no continuas.
 - **Ciclo de captación (`marketing-cycle`, `marketing-ad-guardian`, `marketing-weekly-evaluation`)**: son tareas de
-  código, sin modelo: no consumen presupuesto de modelos y los topes por rol no cambian. La pauta (USD 50 al mes como
-  máximo, solo Google) es un gasto aparte y sigue en 0 hasta que Carlos la libere ([captacion.md](captacion.md)).
-  Con el presupuesto diario de la plataforma al 60 % del tope diario, el gasto medio esperado del tramo 1 queda cerca de
-  USD 18 al mes (el tope duro sigue siendo USD 30, y luego 50).
+  código, sin modelo: no consumen presupuesto de modelos y los topes por rol no cambian. La pauta (solo Google) es un
+  gasto aparte con su propio tope mensual permanente (`OT_AD_PERMANENT_CAP_USD`, por defecto 0) y sigue bloqueada
+  hasta que una persona la libere ([captacion.md](captacion.md)).
 
-## Valores por defecto de presupuesto
+## Presupuestos de modelos
 
-| Límite                        | Por defecto |   `sales` | `support` | Variable                                                      |
-| ----------------------------- | ----------: | --------: | --------: | ------------------------------------------------------------- |
-| Tokens por ejecución y agente |      60.000 |   250.000 |   250.000 | `OT_BUDGET_RUN_MAX_TOKENS` / `OT_BUDGET_<ROL>_RUN_MAX_TOKENS` |
-| USD por ejecución y agente    |        0,05 |      0,20 |      0,20 | `OT_BUDGET_RUN_MAX_USD` / `OT_BUDGET_<ROL>_RUN_MAX_USD`       |
-| Tokens por día y agente       |   2.000.000 | 6.000.000 | 3.000.000 | `OT_BUDGET_DAY_MAX_TOKENS` / `OT_BUDGET_<ROL>_DAY_MAX_TOKENS` |
-| USD por día y agente          |        0,25 |      2,00 |      1,00 | `OT_BUDGET_DAY_MAX_USD` / `OT_BUDGET_<ROL>_DAY_MAX_USD`       |
+Cada rol tiene cuatro límites con corte duro, configurables por variable de entorno:
 
-`sales` y `support` tienen topes propios porque en un turno hacen varias llamadas y cada una reenvía el prompt
-largo y los esquemas de herramientas (≈ 10.000 a 15.000 tokens de entrada por llamada; los tokens en caché
-cuentan para el tope de tokens). Con 60.000 tokens / USD 0,05 por ejecución, ventas se cortaba en la 4.ª o 5.ª
-llamada (justo después de `create_quote`) y la conversación pasaba a una persona. Las variables globales
-`OT_BUDGET_*` siguen aplicando a todos los roles (también a estos) y las de rol a cada uno.
+| Límite                        | Global (todos los roles)   | Por rol                          |
+| ----------------------------- | -------------------------- | -------------------------------- |
+| Tokens por ejecución y agente | `OT_BUDGET_RUN_MAX_TOKENS` | `OT_BUDGET_<ROL>_RUN_MAX_TOKENS` |
+| USD por ejecución y agente    | `OT_BUDGET_RUN_MAX_USD`    | `OT_BUDGET_<ROL>_RUN_MAX_USD`    |
+| Tokens por día y agente       | `OT_BUDGET_DAY_MAX_TOKENS` | `OT_BUDGET_<ROL>_DAY_MAX_TOKENS` |
+| USD por día y agente          | `OT_BUDGET_DAY_MAX_USD`    | `OT_BUDGET_<ROL>_DAY_MAX_USD`    |
 
-Con estos valores, el gasto en modelos tiene un **techo**: 5 agentes × USD 0,25 + USD 2,00 (`sales`) + USD 1,00
-(`support`) = USD 4,25 por día, es decir **como máximo ≈ USD 127,5 al mes** (30 días) si todos los agentes
-llegaran a su tope todos los días.
-El uso normal debería quedar muy por debajo (ver el ejemplo por conversación). Al llegar al tope, el agente
-se corta y la conversación pasa a una persona. El tope de pauta pagada sigue en 0 (`OT_AD_SPEND_CAP_USD`).
+Los valores por defecto del código (`DEFAULT_BUDGET` y `ROLE_DEFAULT_BUDGET` en
+[`src/config/env.ts`](../src/config/env.ts)) son **ilustrativos**: sirven para que un clon nuevo arranque con
+corte duro, no reflejan ningún despliegue real. Define los tuyos en el entorno.
 
-Ajústalos a tu volumen y a tu tope mensual. El consumo diario por rol queda en `data/usage/`.
+`sales` y `support` tienen valores por defecto propios porque en un turno hacen varias llamadas y cada una reenvía
+el prompt largo y los esquemas de herramientas (los tokens en caché cuentan para el tope de tokens). Con el tope
+general por ejecución, ventas se cortaba justo después de `create_quote` y la conversación pasaba a una persona.
+Las variables globales `OT_BUDGET_*` siguen aplicando a todos los roles (también a estos) y las de rol a cada uno.
+La validación exige que el límite por ejecución no supere al diario.
+
+**Techo mensual:** el gasto en modelos nunca supera la suma de los topes diarios de todos los roles multiplicada
+por los días del mes. Calcúlalo con tus valores y compáralo con tu tope de gasto operativo. El uso normal debería
+quedar muy por debajo (ver el ejemplo por conversación). Al llegar al tope, el agente se corta y la conversación
+pasa a una persona. El tope de pauta pagada sigue en 0 (`OT_AD_SPEND_CAP_USD`).
+
+El consumo diario por rol queda en `data/usage/`.
 
 ## Worker en Railway
 
