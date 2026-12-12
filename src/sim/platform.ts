@@ -35,6 +35,8 @@ export class SimToolError extends Error {
   constructor(
     public readonly code: string,
     message = code,
+    /** Structured error details, as the platform sends them (customer_message, next_step, retryable). */
+    public readonly details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -132,6 +134,27 @@ interface SimOrder {
   paid: boolean;
   active: boolean;
   quote_id: string;
+  /** Set by confirm_provisioning_data: the Workspace administrator to create. */
+  admin?: { email: string; firstName: string; lastName: string };
+}
+
+/** Administrator fields the platform requires (OT_RC_ADMIN_SETUP_ENABLED=true), with their customer-facing label. */
+const ADMIN_FIELDS = [
+  ['adminEmail', 'el correo del administrador'],
+  ['adminFirstName', 'el nombre del administrador'],
+  ['adminLastName', 'el apellido del administrador'],
+] as const;
+
+/** Same shape as the platform's workspace_admin_data_missing: details.customer_message lists what is missing. */
+function adminDataMissing(missing: readonly string[]): SimToolError {
+  const labels = ADMIN_FIELDS.filter(([k]) => missing.includes(k)).map(([, label]) => label);
+  const list = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} y ${labels.at(-1)}` : labels[0];
+  return new SimToolError('workspace_admin_data_missing', 'Workspace admin data missing', {
+    customer_message: `Para crear la cuenta de administrador de tu Google Workspace necesito ${list}.`,
+    missing,
+    next_step: 'ask_customer_and_retry',
+    retryable: true,
+  });
 }
 
 const SAMPLE_UNIT_MINOR = 12345; // "Bs 123,45": invented sample value
@@ -148,6 +171,12 @@ const SHAPES: Record<string, z.ZodRawShape> = {
   get_policy: { policy_key: z.string(), as_of: z.string().optional() },
   get_prices: { product_type: z.string(), sku: z.string().optional(), quantity: z.number().int().optional() },
   check_eligibility: { product_type: z.string(), facts: z.record(z.string(), z.unknown()) },
+  confirm_provisioning_data: {
+    order_id: z.string(),
+    values: z.record(z.string(), z.string()),
+    read_back_values: z.record(z.string(), z.string()),
+    thread_id: z.string().optional(),
+  },
   create_quote: {
     lead_id: z.string(),
     product_type: z.string(),
@@ -389,8 +418,17 @@ export class SimulatedPlatform {
           ],
           note: 'Precios simulados. Solo la cotización es vinculante.',
         };
-      case 'check_eligibility':
+      case 'check_eligibility': {
+        // Same strict input as the platform's workspace product: product_type slug, facts = { domain }.
+        const facts = (a.facts ?? {}) as Record<string, unknown>;
+        const keys = Object.keys(facts);
+        const domainOk =
+          typeof facts.domain === 'string' &&
+          /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(facts.domain);
+        if (str('product_type') !== 'workspace' || keys.length !== 1 || !domainOk)
+          throw new SimToolError('invalid_input', 'Invalid product facts');
         return { eligible: true, reasons: [] };
+      }
       case 'create_quote': {
         const qty = typeof a.quantity === 'number' ? a.quantity : 1;
         const amount = SAMPLE_UNIT_MINOR * qty;
@@ -425,7 +463,30 @@ export class SimulatedPlatform {
           display: display(SAMPLE_UNIT_MINOR),
           expired: false,
         };
-      case 'issue_charge':
+      case 'confirm_provisioning_data': {
+        const o = this.orders.get(str('order_id'));
+        if (!o) throw new SimToolError('not_found', 'Order not found');
+        const values = (a.values ?? {}) as Record<string, string>;
+        const readBack = (a.read_back_values ?? {}) as Record<string, string>;
+        const missing = ADMIN_FIELDS.map(([k]) => k).filter((k) => !values[k]?.trim());
+        if (missing.length) throw adminDataMissing(missing);
+        const problems: string[] = [];
+        if (!values.adminEmail!.toLowerCase().endsWith(`@${values.domain ?? ''}`.toLowerCase()))
+          problems.push('admin_email_must_belong_to_domain');
+        if (Object.entries(values).some(([k, v]) => readBack[k] !== v)) problems.push('readback_mismatch');
+        if (problems.length)
+          throw new SimToolError('invalid_input', 'Invalid provisioning data', { problems });
+        o.admin = {
+          email: values.adminEmail!,
+          firstName: values.adminFirstName!,
+          lastName: values.adminLastName!,
+        };
+        return { ok: true, order_id: o.order_id, confirmed: true };
+      }
+      case 'issue_charge': {
+        const o = [...this.orders.values()].find((x) => x.quote_id === str('quote_id'));
+        if (!o) throw new SimToolError('not_found', 'Quote not found');
+        if (!o.admin) throw adminDataMissing(ADMIN_FIELDS.map(([k]) => k));
         return {
           status: 'charge_issued',
           charge: {
@@ -434,6 +495,7 @@ export class SimulatedPlatform {
             qr_page_url: 'https://qr.example.invalid/sim',
           },
         };
+      }
       case 'get_order_status':
       case 'get_order': {
         const o = this.orders.get(str('order_id'));
@@ -579,12 +641,18 @@ export class SimulatedPlatform {
         async (args: unknown) => {
           const a = (args ?? {}) as Record<string, unknown>;
           this.calls.push({ role, tool: name, args: a });
-          let result: { ok: true; data: unknown } | { ok: false; error: { code: string; message: string } };
+          let result:
+            | { ok: true; data: unknown }
+            | { ok: false; error: { code: string; message: string; details?: Record<string, unknown> } };
           try {
             result = { ok: true, data: this.handle(role, name, a) };
           } catch (e) {
             const code = e instanceof SimToolError ? e.code : 'not_found';
-            result = { ok: false, error: { code, message: (e as Error).message } };
+            const details = e instanceof SimToolError ? e.details : undefined;
+            result = {
+              ok: false,
+              error: { code, message: (e as Error).message, ...(details ? { details } : {}) },
+            };
           }
           return {
             content: [{ type: 'text' as const, text: JSON.stringify(result) }],

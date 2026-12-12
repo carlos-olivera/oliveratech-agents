@@ -6,10 +6,11 @@ import { ROLE_TOOLS } from '../src/config/roles.js';
 const sales = PROMPTS.sales;
 
 const ADMIN_EMAIL =
-  '«Ahora necesito el correo del administrador que vamos a crear con tu dominio. Debe terminar en @{dominio}, por ejemplo admin@{dominio} o tunombre@{dominio}. Esa cuenta todavía no existe: se crea con la compra y será la que administre tu Google Workspace. Un Gmail u otro correo externo no sirve para este paso.»';
+  '«Ahora necesito los datos del administrador que vamos a crear con tu dominio: su correo, que debe terminar en @{dominio} (por ejemplo admin@{dominio} o tunombre@{dominio}), y su nombre y apellido. Esa cuenta todavía no existe: se crea con la compra y será la que administre tu Google Workspace. Un Gmail u otro correo externo no sirve para este paso.»';
 const OTHER_DOMAIN =
   '«Ese correo no es de tu dominio. El administrador debe terminar en @{dominio}, por ejemplo admin@{dominio}. ¿Cuál quieres usar?»';
-const READ_BACK = '«Anoto: dominio {dominio}, administrador {correo}. ¿Es correcto?»';
+const READ_BACK =
+  '«Anoto: dominio {dominio}, administrador {nombre} {apellido}, correo {correo}. ¿Es correcto?»';
 const BILLING =
   '«¿A nombre de quién emitimos la factura? Necesito NIT o CI y razón social. Si no nos das NIT y razón social, queda en blanco.»';
 const FALLBACK_RETRY =
@@ -38,9 +39,25 @@ describe('sales prompt (WhatsApp purchase flow aligned with the web agent)', () 
   it('follows the structured QR error contract', () => {
     for (const k of ['retryable', 'customer_message', 'next_step', 'MISMO quote_id', 'escalate_to_human'])
       expect(sales).toContain(k);
-    expect(sales).toContain('values={"domain":"{dominio}","adminEmail":"{correo}"}');
+    expect(sales).toContain(
+      'values={"domain":"{dominio}","adminEmail":"{correo}","adminFirstName":"{nombre}","adminLastName":"{apellido}"}',
+    );
     expect(sales).toContain('invoice_requested=false');
     expect(sales).toContain('accept_activation_notice');
+  });
+
+  it('asks for the admin e-mail, first and last name together; workspace_admin_data_missing is never escalated', () => {
+    const step = sales.slice(
+      sales.indexOf('DATOS DEL ADMINISTRADOR'),
+      sales.indexOf('FACTURA (solo después'),
+    );
+    expect(step).toContain('en UNA sola pregunta el correo, el nombre y el apellido');
+    expect(step).toContain('read_back_values con las mismas cuatro claves');
+    expect(step).toContain('workspace_admin_data_missing');
+    expect(step).toContain('error.details.customer_message, PALABRA POR');
+    expect(step).toContain('Nunca escales (escalate_to_human) por workspace_admin_data_missing');
+    for (const k of ['adminEmail', 'adminFirstName', 'adminLastName']) expect(PROMPTS.support).toContain(k);
+    expect(PROMPTS.support).toContain('workspace_admin_data_missing');
   });
 
   it('discloses being an AI assistant only once (first message or after a pause)', () => {
@@ -49,7 +66,7 @@ describe('sales prompt (WhatsApp purchase flow aligned with the web agent)', () 
   });
 
   it('orders the steps: admin email → invoice → charge', () => {
-    const admin = sales.indexOf('CORREO DEL ADMINISTRADOR');
+    const admin = sales.indexOf('DATOS DEL ADMINISTRADOR');
     const invoice = sales.indexOf('FACTURA (solo después');
     const charge = sales.indexOf('COBRO: issue_charge');
     expect(admin).toBeGreaterThan(-1);

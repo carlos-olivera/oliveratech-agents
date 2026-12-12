@@ -88,6 +88,9 @@ está pendiente, el worker deja abierto el ítem de la cola; cuando se decide, l
   en el log. Ver [costos.md](costos.md).
 - **Guardrails de salida** (montos o plazos sin respaldo, pagado/activo sin prueba, secretos): la
   respuesta no sale; el cliente recibe un texto seguro y se escala (`guardrail_blocked_reply:<nombre>`).
+  Excepción: el guardrail del **enlace a la web en WhatsApp** (`handoff_link_requires_tool_url`) no escala;
+  reintenta una vez y, si vuelve a saltar, responde un texto fijo para seguir por WhatsApp (ver
+  [agentes.md](agentes.md#de-whatsapp-a-la-web)).
 - **Máximo de turnos** (`OT_MAX_TURNS`): corta bucles y escala.
 - **Tope de pauta pagada** (`OT_AD_SPEND_CAP_USD`, por defecto 0): cualquier llamada relacionada con
   anuncios se rechaza por código. Con la pauta liberada, un guardián en código (tramos, tope diario, pausas
