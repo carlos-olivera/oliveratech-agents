@@ -1,3 +1,4 @@
+import type { AgentInputItem } from '@openai/agents';
 import type { LlmRole } from '../config/roles.js';
 
 /**
@@ -34,6 +35,11 @@ export interface OrchestratorContext {
    * Optional so RunStates serialized by earlier versions still load.
    */
   handoffLinkRecent?: boolean;
+  /**
+   * Orders already known in this conversation before the run started (code reads them from successful
+   * create_quote / get_order_status / … results in the stored history). Optional for older RunStates.
+   */
+  knownOrderIds?: string[];
   evidence: ToolEvidence[];
 }
 
@@ -86,4 +92,38 @@ export function newJobContext(job: string, role: LlmRole, runId: string): Orches
     job,
     evidence: [],
   };
+}
+
+/** Tools whose successful result proves that an order exists for this conversation. */
+export const ORDER_SOURCE_TOOLS: readonly string[] = [
+  'create_quote',
+  'get_quote',
+  'get_order_status',
+  'get_order',
+  'get_lead',
+];
+const ORDER_ID_RE = /\bord_[A-Za-z0-9-]+/g;
+const FAILED_RESULT_RE = /"ok"\s*:\s*false/;
+
+function orderIdsIn(tool: string, text: string): string[] {
+  if (!ORDER_SOURCE_TOOLS.includes(tool) || FAILED_RESULT_RE.test(text)) return [];
+  return [...text.matchAll(ORDER_ID_RE)].map((m) => m[0]);
+}
+
+/** Order ids found in successful order-source tool results of a stored conversation history. */
+export function orderIdsFromHistory(history: readonly AgentInputItem[]): string[] {
+  const ids = new Set<string>();
+  for (const item of history) {
+    const r = item as { type?: string; name?: string; output?: unknown };
+    if (r.type !== 'function_call_result' || typeof r.name !== 'string') continue;
+    for (const id of orderIdsIn(r.name, toolOutputText(r.output))) ids.add(id);
+  }
+  return [...ids];
+}
+
+/** Orders known to this run: from earlier turns plus order-source results recorded in this run. */
+export function knownOrders(ctx: Pick<OrchestratorContext, 'evidence' | 'knownOrderIds'>): Set<string> {
+  const ids = new Set(ctx.knownOrderIds ?? []);
+  for (const e of ctx.evidence) for (const id of orderIdsIn(e.tool, e.text)) ids.add(id);
+  return ids;
 }

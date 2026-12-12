@@ -9,10 +9,15 @@ import {
   type ToolInputGuardrailDefinition,
   type ToolOutputGuardrailDefinition,
 } from '@openai/agents';
-import { recordEvidence, toolOutputText, type OrchestratorContext } from '../agents/context.js';
+import { knownOrders, recordEvidence, toolOutputText, type OrchestratorContext } from '../agents/context.js';
 import { AD_TOOL_NAME_RE, isToolAllowedForRole, type LlmRole } from '../config/roles.js';
 import { containsSecret } from '../observability/redact.js';
-import { unbackedMoney, unbackedTimePromises, unprovenStatusClaims } from './detectors.js';
+import {
+  unbackedHandoffLink,
+  unbackedMoney,
+  unbackedTimePromises,
+  unprovenStatusClaims,
+} from './detectors.js';
 
 /** Guardrail names, used in logs and to pick the customer-facing fallback message. */
 export const GUARDRAIL = {
@@ -20,6 +25,7 @@ export const GUARDRAIL = {
   noSecretsOutput: 'no_secrets_output',
   noUnbackedFigures: 'no_unbacked_prices_or_deadlines',
   statusRequiresProof: 'paid_or_active_requires_tool_proof',
+  handoffLinkRequiresTool: 'handoff_link_requires_tool_url',
 } as const;
 
 function textOfInput(input: string | unknown[]): string {
@@ -81,11 +87,30 @@ export const statusRequiresProof: RunOutputGuardrail = {
   },
 };
 
+/**
+ * (e) WhatsApp: a reply that announces a web link must carry the real URL create_handoff_link returned in
+ * this run. On a trip the orchestrator re-prompts once, then answers with a fixed "seguimos por aquí" text
+ * (no human escalation: nothing wrong was promised about money or status).
+ */
+export const handoffLinkRequiresTool: RunOutputGuardrail = {
+  name: GUARDRAIL.handoffLinkRequiresTool,
+  execute: async ({ agentOutput, context }) => {
+    const c = context.context as Partial<OrchestratorContext> | undefined;
+    if (c?.channel !== 'whatsapp') return { tripwireTriggered: false, outputInfo: { skipped: true } };
+    const violations = unbackedHandoffLink(String(agentOutput ?? ''), evidenceOf(context));
+    return {
+      tripwireTriggered: violations.length > 0,
+      outputInfo: { violations: violations.map((v) => v.kind) },
+    };
+  },
+};
+
 export const RUN_INPUT_GUARDRAILS: InputGuardrail[] = [noSecretsInput];
 export const RUN_OUTPUT_GUARDRAILS: RunOutputGuardrail[] = [
   noSecretsOutput,
   statusRequiresProof,
   noUnbackedFigures,
+  handoffLinkRequiresTool,
 ];
 
 // ------------------------------------------------------------------ tool guardrails (per MCP connection)
@@ -141,6 +166,34 @@ export const noSecretsInToolArgs: ToolInputGuardrailDefinition = defineToolInput
           { reason: 'secret_in_args' },
         )
       : ToolGuardrailFunctionOutputFactory.allow(),
+});
+
+/**
+ * confirm_provisioning_data needs an order that exists: one returned by create_quote (or located with
+ * get_order_status / get_quote / get_lead) in this conversation. Calling it before quoting made the platform
+ * answer not_found and the agent gave up and escalated; refusing it here with an instruction lets the model
+ * self-correct (quote first, then retry).
+ */
+export const QUOTE_FIRST_MESSAGE =
+  'Rechazado por el sistema antes de llamar a la plataforma: no hay una cotización válida en esta conversación. ' +
+  'Primero check_eligibility y create_quote (y accept_quote_terms); luego vuelve a llamar ' +
+  'confirm_provisioning_data con el order_id que devolvió create_quote. Si el pedido ya existía, ubícalo con ' +
+  'get_order_status (order_id) o get_lead. No escales a una persona por esto y no le digas al cliente que no ' +
+  'hay una orden válida: sigue el proceso.';
+
+export const quoteBeforeProvisioning: ToolInputGuardrailDefinition = defineToolInputGuardrail({
+  name: 'quote_before_provisioning',
+  run: async ({ toolCall, context }) => {
+    if (toolCall.name !== 'confirm_provisioning_data') return ToolGuardrailFunctionOutputFactory.allow();
+    const ctx = context.context as Partial<OrchestratorContext> | undefined;
+    const orderId = parseArgs(toolCall.arguments).order_id;
+    const known = knownOrders({ evidence: ctx?.evidence ?? [], knownOrderIds: ctx?.knownOrderIds ?? [] });
+    return typeof orderId === 'string' && known.has(orderId)
+      ? ToolGuardrailFunctionOutputFactory.allow()
+      : ToolGuardrailFunctionOutputFactory.rejectContent(QUOTE_FIRST_MESSAGE, {
+          reason: 'no_quote_for_order',
+        });
+  },
 });
 
 /**
