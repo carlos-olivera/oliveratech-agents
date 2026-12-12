@@ -42,6 +42,36 @@ attention offers the web link first and transfers to sales only if the customer 
   `details.customer_message`), checks the read-back and the e-mail domain, refuses `issue_charge` until the
   admin data is confirmed, and returns `error.details` like the platform.
 
+- T3 follow-up (production-like run, P-WA 0/3):
+  - Placeholders sent through `send_message`: the output guardrail only saw the final reply. New tool input
+    guardrail `outgoing_message_check` applies the same checks to every `send_message` body before it reaches
+    the platform: in WhatsApp no template placeholder (`{{url}}`, `{url}`, `<url>`, `[enlace]`, `URL_…`,
+    «enlace pendiente») and no handoff copy without the URL a successful `create_handoff_link` returned earlier
+    in the same run; the model is told to call `create_handoff_link` first. The detector now also catches the
+    handoff copy itself without a URL («el enlace es personal…», «vale 24 horas», «sigamos por la web») and
+    flags placeholders even next to a real URL.
+  - Link first, decided by code: at the start of each WhatsApp turn the orchestrator sets `ruta_whatsapp`
+    (`src/agents/routing.ts`) from the conversation history and the worker's 24 h flag. Purchase intent with no
+    link delivered → `offer_link`: attention's `check_eligibility` / `get_prices` are refused until the link
+    exists, and new output guardrail `whatsapp_handoff_link_first` requires the real URL in that reply
+    (re-prompt once; then code creates the link and sends the fixed copy). A first «prefiero por aquí» before
+    any link → `offer_link_after_decline` (the link once). A decline after the link was delivered (or could not
+    be generated) → `sales_after_decline`: the turn starts directly with sales, attention is not called.
+  - Sales stalls: new output guardrail `human_handover_requires_escalation` blocks «una persona del equipo
+    continuará», «dejé tu cotización en revisión» and similar unless `escalate_to_human`, `awaiting_human` or an
+    escalated case backs it in the run (re-prompt once; a second trip becomes a real code escalation); the same
+    check applies to `send_message` bodies. The sales prompt gets a WhatsApp pacing section (several data
+    points per message, QR in about 12 customer turns), «¿Con factura o sin factura?» first, and a one-time
+    explanation when the NIT arrives as a redaction marker (sin factura or the web link; never asked again).
+  - NIT redacted by this orchestrator: `minimizeForModel` replaced labelled documents and bare digit runs with
+    `[ID_DOC]` / `[PHONE]` in every inbound message. When sales' last message asked for the invoice data, the
+    customer's answer now keeps document numbers (only `+country` phone numbers are removed); logs still
+    redact everything. If the channel itself delivers a marker, the context tells sales (`documento_factura`)
+    whether it already explained it.
+  - Simulator: `accept_quote_terms`, `record_conversation_outcome` (`outcomes`), billing / contact stored on the
+    order, `set_billing_details` refuses a redaction marker as document number, helpers `delivered(threadId)`
+    (what the customer received) and `toolOrder()`.
+
 ### Changed
 
 - WhatsApp `sales` prompt aligned with the web agent purchase flow, as separate mandatory steps: conditions →

@@ -148,8 +148,13 @@ la web con chat y panel de voz. El enlace es personal, de un solo uso y vale 24 
 - **Un enlace por conversación cada 24 horas.** El worker (código) sabe si ya se envió uno —por los
   mensajes salientes del hilo y por su ledger— y se lo indica al agente en el contexto
   (`enlace_web_ya_enviado_24h`). Solo se genera otro si el cliente lo pide.
-- **Nadie se queda sin atención:** si el cliente prefiere seguir por WhatsApp, no abre el enlace o
-  insiste, se lo sigue atendiendo por ahí (con los handoffs a ventas y soporte de siempre).
+- **El enlace va primero (lo decide el código):** con intención de compra y sin enlace entregado, el
+  orquestador marca el turno `ruta_whatsapp=offer_link`; atención no puede calificar la venta
+  (`check_eligibility` / `get_prices` rechazados) y la respuesta debe llevar la URL real (si no, un reintento
+  y luego el código crea el enlace y manda el texto fijo).
+- **Nadie se queda sin atención:** si el cliente prefiere WhatsApp antes de recibir el enlace, se le envía una
+  vez («si prefieres seguimos por aquí»); si lo rechaza después de recibirlo (o no se pudo generar), el
+  turno empieza directamente con ventas, que hace todo el proceso de compra por WhatsApp.
 - **Notas de voz:** no se escuchan ni se transcriben. Si lo pendiente de un hilo son **solo audios**, el
   worker responde por código, sin modelo, con un texto fijo y el enlace al asistente de voz de la web
   (`reason=voice_note`). Si ya se envió un enlace en las últimas 24 horas, responde un texto fijo sin

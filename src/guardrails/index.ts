@@ -10,10 +10,14 @@ import {
   type ToolOutputGuardrailDefinition,
 } from '@openai/agents';
 import { knownOrders, recordEvidence, toolOutputText, type OrchestratorContext } from '../agents/context.js';
+import { handoffLinkInEvidence } from '../agents/handoff.js';
 import { AD_TOOL_NAME_RE, isToolAllowedForRole, type LlmRole } from '../config/roles.js';
 import { containsSecret } from '../observability/redact.js';
 import {
+  carriesHandoffUrl,
+  handoffLinkFailedInEvidence,
   unbackedHandoffLink,
+  unbackedHumanHandover,
   unbackedMoney,
   unbackedTimePromises,
   unprovenStatusClaims,
@@ -26,6 +30,8 @@ export const GUARDRAIL = {
   noUnbackedFigures: 'no_unbacked_prices_or_deadlines',
   statusRequiresProof: 'paid_or_active_requires_tool_proof',
   handoffLinkRequiresTool: 'handoff_link_requires_tool_url',
+  handoffLinkFirst: 'whatsapp_handoff_link_first',
+  humanHandoverRequiresEscalation: 'human_handover_requires_escalation',
 } as const;
 
 function textOfInput(input: string | unknown[]): string {
@@ -105,12 +111,58 @@ export const handoffLinkRequiresTool: RunOutputGuardrail = {
   },
 };
 
+/**
+ * (f) WhatsApp, purchase intent (or a first "prefiero por aquí") and no link delivered yet (ctx.waRoute set by
+ * code): the reply must carry the real URL of create_handoff_link, unless the tool failed in this run.
+ * Disjoint from (e): a reply that announces a link without the URL is (e)'s. On a trip the orchestrator
+ * re-prompts once, then CODE creates the link and sends the fixed copy.
+ */
+export const handoffLinkFirst: RunOutputGuardrail = {
+  name: GUARDRAIL.handoffLinkFirst,
+  execute: async ({ agentOutput, context }) => {
+    const c = context.context as Partial<OrchestratorContext> | undefined;
+    const route = c?.waRoute;
+    if (c?.channel !== 'whatsapp' || (route !== 'offer_link' && route !== 'offer_link_after_decline'))
+      return { tripwireTriggered: false, outputInfo: { skipped: true } };
+    const text = String(agentOutput ?? '');
+    const evidence = evidenceOf(context);
+    const linked =
+      carriesHandoffUrl(text, evidence) ||
+      handoffLinkFailedInEvidence(evidence) ||
+      sentHandoffUrl(c) ||
+      unbackedHandoffLink(text, evidence).length > 0;
+    return { tripwireTriggered: !linked, outputInfo: { route } };
+  },
+};
+
+/** A send_message of this run (allowed by the guardrail below) already carried the real handoff URL. */
+function sentHandoffUrl(c: Partial<OrchestratorContext>): boolean {
+  return (c.sentBodies ?? []).some((b) => carriesHandoffUrl(b, c.evidence ?? []));
+}
+
+/**
+ * (g) "Una persona del equipo continuará" / "dejé tu cotización en revisión" only when a tool result of this
+ * run makes it true (escalate_to_human, awaiting_human, an escalated case). Re-prompted once; then the
+ * orchestrator escalates for real and answers with the fixed text.
+ */
+export const humanHandoverRequiresEscalation: RunOutputGuardrail = {
+  name: GUARDRAIL.humanHandoverRequiresEscalation,
+  execute: async ({ agentOutput, context }) => {
+    const c = context.context as Partial<OrchestratorContext> | undefined;
+    if (c?.kind !== 'conversation') return { tripwireTriggered: false, outputInfo: { skipped: true } };
+    const claim = unbackedHumanHandover(String(agentOutput ?? ''), evidenceOf(context));
+    return { tripwireTriggered: claim !== null, outputInfo: { claim: claim !== null } };
+  },
+};
+
 export const RUN_INPUT_GUARDRAILS: InputGuardrail[] = [noSecretsInput];
 export const RUN_OUTPUT_GUARDRAILS: RunOutputGuardrail[] = [
   noSecretsOutput,
   statusRequiresProof,
   noUnbackedFigures,
   handoffLinkRequiresTool,
+  handoffLinkFirst,
+  humanHandoverRequiresEscalation,
 ];
 
 // ------------------------------------------------------------------ tool guardrails (per MCP connection)
@@ -213,6 +265,82 @@ export const recordEvidenceAndScreen: ToolOutputGuardrailDefinition = defineTool
     }
     const ctx = context.context as OrchestratorContext | undefined;
     if (ctx?.evidence) recordEvidence(ctx, toolCall.name, output);
+    if (
+      ctx?.sentBodies &&
+      toolCall.name === 'send_message' &&
+      !/"ok"\s*:\s*false/.test(toolOutputText(output))
+    ) {
+      const body = parseArgs(toolCall.arguments).body;
+      if (typeof body === 'string') ctx.sentBodies.push(body);
+    }
     return ToolGuardrailFunctionOutputFactory.allow();
+  },
+});
+
+/**
+ * Outgoing send_message bodies get the same checks as final replies BEFORE they reach the platform: in WhatsApp
+ * no template placeholder and no handoff copy without the URL create_handoff_link returned earlier in this run;
+ * in any conversation no unbacked "una persona continuará". Rejected with an instruction the model can follow.
+ */
+export const SEND_LINK_FIRST_MESSAGE =
+  'Rechazado por el sistema: el mensaje NO se envió porque menciona el enlace a la web sin la url real (o tiene ' +
+  'un marcador como {{url}}, <url> o [enlace]). Primero llama create_handoff_link (thread_id del contexto) y ' +
+  'luego envía el mensaje con la url EXACTA que devuelva. Si la herramienta falla, no menciones ningún enlace.';
+export const SEND_HUMAN_CLAIM_MESSAGE =
+  'Rechazado por el sistema: el mensaje NO se envió porque dice que una persona del equipo continuará o que ' +
+  'algo quedó en revisión, y en esta conversación no hubo un escalate_to_human. Sigue el proceso con el ' +
+  'siguiente paso; escala solo con un motivo real.';
+
+export const outgoingMessageCheck: ToolInputGuardrailDefinition = defineToolInputGuardrail({
+  name: 'outgoing_message_check',
+  run: async ({ toolCall, context }) => {
+    if (toolCall.name !== 'send_message') return ToolGuardrailFunctionOutputFactory.allow();
+    const c = context.context as Partial<OrchestratorContext> | undefined;
+    if (c?.kind !== 'conversation') return ToolGuardrailFunctionOutputFactory.allow();
+    const body = parseArgs(toolCall.arguments).body;
+    if (typeof body !== 'string' || !body.trim()) return ToolGuardrailFunctionOutputFactory.allow();
+    const evidence = c.evidence ?? [];
+    if (c.channel === 'whatsapp' && unbackedHandoffLink(body, evidence).length > 0) {
+      return ToolGuardrailFunctionOutputFactory.rejectContent(SEND_LINK_FIRST_MESSAGE, {
+        reason: 'send_message_link_without_url',
+      });
+    }
+    if (unbackedHumanHandover(body, evidence)) {
+      return ToolGuardrailFunctionOutputFactory.rejectContent(SEND_HUMAN_CLAIM_MESSAGE, {
+        reason: 'send_message_unbacked_human_handover',
+      });
+    }
+    return ToolGuardrailFunctionOutputFactory.allow();
+  },
+});
+
+/**
+ * WhatsApp, link not delivered yet (ctx.waRoute offer_link*): attention does not qualify the sale itself, so
+ * check_eligibility / get_prices are refused until create_handoff_link returned the link in this run.
+ */
+export const LINK_BEFORE_QUALIFYING_MESSAGE =
+  'Rechazado por el sistema: en WhatsApp, con intención de compra, primero va el enlace a la web. Llama ' +
+  'create_handoff_link (thread_id del contexto) y pega la url en tu respuesta. No preguntes usuarios, plan, ' +
+  'plazo ni precios: eso lo hace ventas si el cliente prefiere seguir por aquí.';
+
+const QUALIFYING_TOOLS = new Set(['check_eligibility', 'get_prices']);
+
+export const attentionLinkBeforeQualifying: ToolInputGuardrailDefinition = defineToolInputGuardrail({
+  name: 'attention_link_before_qualifying',
+  run: async ({ toolCall, context, agent }) => {
+    const c = context.context as Partial<OrchestratorContext> | undefined;
+    const route = c?.waRoute;
+    if (
+      agent.name !== 'attention' ||
+      !QUALIFYING_TOOLS.has(toolCall.name) ||
+      c?.channel !== 'whatsapp' ||
+      (route !== 'offer_link' && route !== 'offer_link_after_decline') ||
+      handoffLinkInEvidence(c.evidence ?? []) ||
+      handoffLinkFailedInEvidence(c.evidence ?? [])
+    )
+      return ToolGuardrailFunctionOutputFactory.allow();
+    return ToolGuardrailFunctionOutputFactory.rejectContent(LINK_BEFORE_QUALIFYING_MESSAGE, {
+      reason: 'link_before_qualifying',
+    });
   },
 });

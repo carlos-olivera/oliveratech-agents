@@ -2,10 +2,27 @@ import type { ModelRequest } from '@openai/agents';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ToolEvidence } from '../src/agents/context.js';
 import { PROMPTS } from '../src/agents/prompts.js';
-import { unbackedHandoffLink } from '../src/guardrails/detectors.js';
-import { GUARDRAIL, QUOTE_FIRST_MESSAGE } from '../src/guardrails/index.js';
+import { decideWaRoute, declinesWebLink, hasPurchaseIntent } from '../src/agents/routing.js';
+import {
+  templatePlaceholder,
+  unbackedHandoffLink,
+  unbackedHumanHandover,
+} from '../src/guardrails/detectors.js';
+import {
+  GUARDRAIL,
+  LINK_BEFORE_QUALIFYING_MESSAGE,
+  QUOTE_FIRST_MESSAGE,
+  SEND_HUMAN_CLAIM_MESSAGE,
+  SEND_LINK_FIRST_MESSAGE,
+} from '../src/guardrails/index.js';
 import { normalizeDomain, normalizeToolArgs } from '../src/mcp/normalize.js';
-import { HANDOFF_LINK_CORRECTION, REPLIES } from '../src/orchestrator.js';
+import { minimizeForModel } from '../src/observability/redact.js';
+import {
+  HANDOFF_LINK_CORRECTION,
+  HANDOFF_LINK_FIRST_CORRECTION,
+  HUMAN_CLAIM_CORRECTION,
+  REPLIES,
+} from '../src/orchestrator.js';
 import { createHarness, type Harness } from './support/harness.js';
 import { call, say, step } from './support/scripted-model.js';
 
@@ -189,6 +206,8 @@ describe('(b) quote before provisioning data', () => {
       channel: 'whatsapp',
       leadId: 'lead_wa-1',
       threadId: 'thr_wa-b',
+      // A web link already went out: these tests cover the WhatsApp sales flow after it.
+      handoffLinkRecent: true,
       text,
     });
 
@@ -295,6 +314,8 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
       channel: 'whatsapp',
       leadId: 'lead_wa-1',
       threadId: 'thr_wa-c',
+      // A web link already went out: these tests cover the WhatsApp sales flow after it.
+      handoffLinkRecent: true,
       text,
     });
   const MISSING_NAMES =
@@ -488,5 +509,398 @@ describe('(c) check_eligibility / get_prices input', () => {
       expect(PROMPTS[role]).toContain('{"product_type":"workspace","facts":{"domain":"miempresa.com"}}');
       expect(PROMPTS[role]).toContain('get_prices: {"product_type":"workspace"}');
     }
+  });
+});
+
+// ------------------------------------------------------------------ T3 follow-up (P-WA 0/3)
+
+const instructions = (req: ModelRequest) => String(req.systemInstructions ?? '');
+/** JSON-escaped fragment, to look for a text inside a serialized model request. */
+const inJson = (text: string) => JSON.stringify(text).slice(1, 40);
+const T3_PLACEHOLDER =
+  'Para cotizar y confirmar tus datos con seguridad, sigue aquí: {{url}} (el enlace es personal, vale 24 horas y se usa una vez). Si prefieres, también te atiendo por aquí.';
+const T3_NO_URL = 'Perfecto, sigamos por la web (el enlace es personal y vale 24 horas).';
+const QUALIFY = '¡Claro! ¿Para cuántos usuarios y qué plan te interesa, anual o mensual?';
+const DECLINE = 'Gracias, prefiero seguir por aquí por WhatsApp';
+const linkCopy = (url: string) =>
+  `Para cotizar y confirmar tus datos con seguridad, sigue aquí: ${url} (el enlace es personal, vale 24 horas y se usa una vez). Si prefieres, seguimos por aquí.`;
+
+describe('(d) T3: detectors and routing decisions', () => {
+  it('placeholders and the URL-less handoff copy are flagged; offers and real URLs are not', () => {
+    for (const text of [T3_PLACEHOLDER, T3_NO_URL, 'Sigue aquí: <url>', 'Tu enlace: enlace pendiente'])
+      expect(unbackedHandoffLink(text, []), text).not.toHaveLength(0);
+    expect(templatePlaceholder(T3_PLACEHOLDER)).toBe('{{url}}');
+    // A placeholder is blocked even next to the real URL.
+    expect(unbackedHandoffLink(`${linkCopy(URL)} {{url}}`, [linkEv(URL)]).map((v) => v.kind)).toEqual([
+      'placeholder',
+    ]);
+    expect(unbackedHandoffLink(linkCopy(URL), [linkEv(URL)])).toEqual([]);
+  });
+
+  it('purchase intent and declines are recognised', () => {
+    expect(hasPurchaseIntent('Hola, quiero Google Workspace')).toBe(true);
+    expect(hasPurchaseIntent('¿Cuánto cuesta una licencia?')).toBe(true);
+    expect(hasPurchaseIntent('¿Cuál es el estado de mi pedido?')).toBe(false);
+    for (const t of [DECLINE, 'Sigamos por aquí', 'no quiero abrir el link', 'mejor por WhatsApp'])
+      expect(declinesWebLink(t), t).toBe(true);
+    expect(declinesWebLink('Listo, ya entré a la página')).toBe(false);
+  });
+
+  it('routes: link first, one link after a pre-emptive decline, sales after a decline', () => {
+    const base = { startAgent: 'attention', linkAvailable: true, linkDelivered: false, linkFailed: false };
+    expect(decideWaRoute({ ...base, text: 'Hola, quiero Google Workspace' })).toBe('offer_link');
+    expect(decideWaRoute({ ...base, text: DECLINE })).toBe('offer_link_after_decline');
+    expect(decideWaRoute({ ...base, linkDelivered: true, text: DECLINE })).toBe('sales_after_decline');
+    expect(decideWaRoute({ ...base, linkFailed: true, text: 'Sí, sigamos por aquí' })).toBe(
+      'sales_after_decline',
+    );
+    expect(decideWaRoute({ ...base, linkDelivered: true, text: 'quiero 3 licencias' })).toBeNull();
+    expect(decideWaRoute({ ...base, startAgent: 'sales', text: DECLINE })).toBeNull();
+    expect(decideWaRoute({ ...base, linkAvailable: false, text: 'quiero comprar' })).toBeNull();
+  });
+
+  it('human hand-over claims need a real escalation (offers are fine)', () => {
+    const stall =
+      'Ya dejé tu cotización en revisión y una persona del equipo continuará contigo por este medio.';
+    expect(unbackedHumanHandover(stall, [])).not.toBeNull();
+    expect(
+      unbackedHumanHandover(stall, [
+        { tool: 'escalate_to_human', text: '{"ok":true,"data":{"task_id":"t"}}' },
+      ]),
+    ).toBeNull();
+    expect(
+      unbackedHumanHandover(
+        'Volvió a fallar, disculpa. Puedo pasar tu caso a una persona del equipo para que lo revise, o puedes intentarlo más tarde con la misma cotización. ¿Qué prefieres?',
+        [],
+      ),
+    ).toBeNull();
+  });
+});
+
+describe('(d) T3: WhatsApp link first, decline → sales', () => {
+  let h: Harness;
+  afterEach(async () => h?.orchestrator.close());
+  const wa = (id: string, thread: string, text: string, extra: { handoffLinkRecent?: boolean } = {}) =>
+    h.orchestrator.runTurn({
+      conversationId: id,
+      channel: 'whatsapp',
+      leadId: 'lead_wa-1',
+      threadId: thread,
+      text,
+      ...extra,
+    });
+  const sendArgs = (thread: string, body: string) => ({
+    lead_id: 'lead_wa-1',
+    thread_id: thread,
+    kind: 'reply',
+    body,
+  });
+
+  it('send_message with {{url}} before create_handoff_link is blocked; the link goes out only after the tool', async () => {
+    const T = 'thr_wa-d1';
+    h = await createHarness({
+      scripts: {
+        attention: [
+          step(call('send_message', sendArgs(T, T3_PLACEHOLDER))),
+          step(call('create_handoff_link', { thread_id: T, reason: 'quote' })),
+          () => [call('send_message', sendArgs(T, linkCopy(h.sim.handoffs[0]!.url)))],
+          step(say('¿Te ayudo con algo más mientras tanto?')),
+        ],
+      },
+    });
+    h.sim.simulateInbound(T, 'lead_wa-1', 'Hola, quiero Google Workspace');
+    const r = await wa('wa-d1', T, 'Hola, quiero Google Workspace');
+
+    expect(r).toMatchObject({ status: 'completed', messageSent: true, handoffLinkSent: true });
+    expect(inputText(h.models.attention.requests[1]!)).toContain(inJson(SEND_LINK_FIRST_MESSAGE));
+    // What the customer received: only the real link, never the placeholder.
+    expect(h.sim.delivered(T)).toEqual([linkCopy(h.sim.handoffs[0]!.url)]);
+    const order = h.sim.toolOrder('attention');
+    expect(order.indexOf('create_handoff_link')).toBeLessThan(order.indexOf('send_message'));
+    expect(h.sim.calls.filter((c) => c.tool === 'send_message')).toHaveLength(1);
+    expect(h.sim.boardTasks).toEqual([]);
+  });
+
+  it('a send_message announcing the web without any URL is blocked too', async () => {
+    const T = 'thr_wa-d2';
+    h = await createHarness({
+      scripts: {
+        attention: [
+          step(call('send_message', sendArgs(T, T3_NO_URL))),
+          step(call('create_handoff_link', { thread_id: T, reason: 'quote' })),
+          () => [say(linkCopy(h.sim.handoffs[0]!.url))],
+        ],
+      },
+    });
+    h.sim.simulateInbound(T, 'lead_wa-1', 'Quiero cotizar');
+    const r = await wa('wa-d2', T, 'Quiero cotizar');
+    expect(r.status).toBe('completed');
+    expect(r.reply).toBe(linkCopy(h.sim.handoffs[0]!.url));
+    expect(h.sim.delivered(T)).toEqual([]);
+    expect(h.sim.calls.map((c) => c.tool)).not.toContain('send_message');
+  });
+
+  it('purchase intent: attention may not qualify; the first reply carries the real link', async () => {
+    const T = 'thr_wa-d3';
+    h = await createHarness({
+      scripts: {
+        attention: [
+          step(call('check_eligibility', { product_type: 'workspace', facts: { domain: 'miempresa.com' } })),
+          step(say(QUALIFY)),
+          step(call('create_handoff_link', { thread_id: T, reason: 'purchase' })),
+          () => [say(linkCopy(h.sim.handoffs[0]!.url))],
+        ],
+      },
+    });
+    h.sim.simulateInbound(T, 'lead_wa-1', 'Hola, quiero Google Workspace');
+    const r = await wa('wa-d3', T, 'Hola, quiero Google Workspace');
+
+    expect(instructions(h.models.attention.requests[0]!)).toContain('ruta_whatsapp: offer_link');
+    expect(inputText(h.models.attention.requests[1]!)).toContain(inJson(LINK_BEFORE_QUALIFYING_MESSAGE));
+    expect(inputText(h.models.attention.requests[2]!)).toContain(inJson(HANDOFF_LINK_FIRST_CORRECTION));
+    expect(r).toMatchObject({ status: 'completed', handoffLinkSent: true, agent: 'attention' });
+    expect(r.reply).toContain(h.sim.handoffs[0]!.url);
+    expect(h.sim.calls.map((c) => c.tool)).not.toContain('check_eligibility');
+    const saved = JSON.stringify((await h.conversations.get('wa-d3'))!.history);
+    expect(saved).not.toContain(inJson(HANDOFF_LINK_FIRST_CORRECTION));
+  });
+
+  it('purchase intent, the model keeps qualifying: code creates the link and sends the fixed copy', async () => {
+    const T = 'thr_wa-d4';
+    h = await createHarness({ scripts: { attention: [step(say(QUALIFY)), step(say(QUALIFY))] } });
+    h.sim.simulateInbound(T, 'lead_wa-1', 'Hola, quiero Google Workspace');
+    const r = await wa('wa-d4', T, 'Hola, quiero Google Workspace');
+
+    expect(h.sim.handoffs).toHaveLength(1);
+    expect(r).toMatchObject({
+      status: 'completed',
+      reply: REPLIES.handoffLinkOffer(h.sim.handoffs[0]!.url),
+      handoffLinkSent: true,
+      detail: GUARDRAIL.handoffLinkFirst,
+    });
+    expect(h.sim.boardTasks).toEqual([]);
+  });
+
+  it('decline after the link → the next turn starts with sales (attention is not called)', async () => {
+    const T = 'thr_wa-d5';
+    h = await createHarness({
+      scripts: {
+        attention: [
+          step(call('create_handoff_link', { thread_id: T, reason: 'purchase' })),
+          () => [say(linkCopy(h.sim.handoffs[0]!.url))],
+        ],
+        sales: [step(say('¡Perfecto! ¿Para qué dominio y cuántos usuarios necesitas?'))],
+      },
+    });
+    h.sim.simulateInbound(T, 'lead_wa-1', 'Hola, quiero Google Workspace');
+    await wa('wa-d5', T, 'Hola, quiero Google Workspace');
+    const r = await wa('wa-d5', T, DECLINE);
+
+    expect(r).toMatchObject({ status: 'completed', agent: 'sales' });
+    expect(h.models.attention.calls).toBe(2);
+    expect(instructions(h.models.sales.requests[0]!)).toContain('ruta_whatsapp: sales_after_decline');
+    expect(h.sim.handoffs).toHaveLength(1);
+    expect((await h.conversations.get('wa-d5'))!.lastAgent).toBe('sales');
+  });
+
+  it('pre-emptive decline → one link ("si prefieres seguimos por aquí"), the second decline → sales', async () => {
+    const T = 'thr_wa-d6';
+    h = await createHarness({
+      scripts: {
+        attention: [
+          step(say('¡Claro! Te atiendo por aquí. ¿Cuántos usuarios necesitas?')),
+          step(call('create_handoff_link', { thread_id: T, reason: 'purchase' })),
+          () => [say(linkCopy(h.sim.handoffs[0]!.url))],
+        ],
+        sales: [step(say('Perfecto, seguimos por aquí. ¿Para qué dominio y cuántos usuarios?'))],
+      },
+    });
+    const first = 'Quiero Google Workspace, pero prefiero seguir por aquí por WhatsApp';
+    h.sim.simulateInbound(T, 'lead_wa-1', first);
+    const r1 = await wa('wa-d6', T, first);
+    expect(instructions(h.models.attention.requests[0]!)).toContain(
+      'ruta_whatsapp: offer_link_after_decline',
+    );
+    expect(r1).toMatchObject({ status: 'completed', handoffLinkSent: true });
+    expect(r1.reply).toContain('Si prefieres, seguimos por aquí');
+
+    const r2 = await wa('wa-d6', T, 'Sí, prefiero por aquí');
+    expect(r2).toMatchObject({ status: 'completed', agent: 'sales' });
+    expect(h.sim.handoffs).toHaveLength(1);
+    expect(h.models.attention.calls).toBe(3);
+  });
+});
+
+describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
+  let h: Harness;
+  afterEach(async () => h?.orchestrator.close());
+  const T = 'thr_wa-e';
+  const wa = (id: string, text: string) =>
+    h.orchestrator.runTurn({
+      conversationId: id,
+      channel: 'whatsapp',
+      leadId: 'lead_wa-1',
+      threadId: T,
+      handoffLinkRecent: true,
+      text,
+    });
+  const BILLING_ASK =
+    '¿Con factura o sin factura? Si es con factura, pásame el NIT o CI y la razón social. Y tu correo personal para la confirmación, por favor.';
+  const EXPLAIN =
+    'Por seguridad no puedo leer números de documento por este chat. Puedes seguir sin factura, o escribir tu NIT tú mismo en la web (si quieres, te paso el enlace).';
+
+  it('the NIT is redacted for the model unless sales just asked for it', () => {
+    expect(minimizeForModel('NIT 1234567019')).toBe('[ID_DOC]');
+    expect(minimizeForModel('mi celular 71234567')).toContain('[PHONE]');
+    expect(
+      minimizeForModel('Con factura, NIT 1234567019, Mi Empresa SRL', { keepDocumentNumbers: true }),
+    ).toBe('Con factura, NIT 1234567019, Mi Empresa SRL');
+    expect(minimizeForModel('1234567019 y +591 71234567', { keepDocumentNumbers: true })).toBe(
+      '1234567019 y [PHONE]',
+    );
+  });
+
+  it('after the billing question the NIT reaches sales readable and is registered', async () => {
+    h = await createHarness({
+      scripts: {
+        attention: [step(call('transfer_to_sales'))],
+        sales: [
+          step(call('create_quote', quoteArgs)),
+          step(say(BILLING_ASK)),
+          () => [
+            call('set_billing_details', {
+              order_id: lastOrderId(h),
+              document_type: 'NIT',
+              document_number: '1234567019',
+              legal_name: 'Mi Empresa SRL',
+            }),
+          ],
+          step(
+            say('Anoto: NIT 1234567019, razón social Mi Empresa SRL y correo ana@gmail.com. ¿Es correcto?'),
+          ),
+        ],
+      },
+    });
+    await wa('wa-e1', 'Quiero 3 licencias para miempresa.com');
+    const r = await wa('wa-e1', 'Con factura, NIT 1234567019, Mi Empresa SRL, ana@gmail.com');
+
+    expect(r.status).toBe('completed');
+    expect(inputText(h.models.sales.requests[2]!)).toContain('NIT 1234567019');
+    expect(h.sim.orders.get(lastOrderId(h))!.billing).toEqual({
+      invoice: true,
+      documentNumber: '1234567019',
+      legalName: 'Mi Empresa SRL',
+    });
+  });
+
+  it('NIT arriving as a redaction marker: one explanation, then the sin factura path to the QR', async () => {
+    const quoteId = () => h.sim.orders.get(lastOrderId(h))!.quote_id;
+    h = await createHarness({
+      scripts: {
+        attention: [step(call('transfer_to_sales'))],
+        sales: [
+          step(call('create_quote', quoteArgs)),
+          step(say(BILLING_ASK)),
+          step(say(EXPLAIN)),
+          step(say('Entendido. ¿Seguimos sin factura?')),
+          () => [call('set_billing_details', { order_id: lastOrderId(h), invoice_requested: false })],
+          () => [
+            call('set_contact_details', {
+              order_id: lastOrderId(h),
+              contact_email: 'ana@gmail.com',
+              use_whatsapp_number: true,
+              customer_confirmed: true,
+            }),
+          ],
+          () => [call('confirm_provisioning_data', confirmArgs(lastOrderId(h)))],
+          () => [call('issue_charge', { quote_id: quoteId() })],
+          step(say('Listo, te envío el QR. Cuando pagues, escríbeme "ya pagué" y te confirmo.')),
+        ],
+      },
+    });
+    await wa('wa-e2', 'Quiero 3 licencias para miempresa.com');
+    await wa('wa-e2', 'Con factura, [ID_DOC], ana@gmail.com');
+    expect(instructions(h.models.sales.requests[2]!)).toContain('documento_factura: el NIT/CI llegó oculto');
+
+    await wa('wa-e2', 'Es [PHONE]');
+    expect(instructions(h.models.sales.requests[3]!)).toContain('NO lo pidas otra vez');
+
+    const r = await wa('wa-e2', 'Sin factura entonces. Correo ana@gmail.com, sí es correcto');
+    expect(r.status).toBe('completed');
+    const o = h.sim.orders.get(lastOrderId(h))!;
+    expect(o.billing).toEqual({ invoice: false });
+    expect(o.contactEmail).toBe('ana@gmail.com');
+    expect(inputText(h.models.sales.requests.at(-1)!)).toContain('charge_issued');
+    expect(h.sim.boardTasks).toEqual([]);
+    // The explanation went out once.
+    const replies = JSON.stringify((await h.conversations.get('wa-e2'))!.history);
+    expect(replies.split(inJson(EXPLAIN)).length - 1).toBe(1);
+  });
+
+  it('"en revisión / una persona continuará" without escalate_to_human: re-prompted, sale continues', async () => {
+    h = await createHarness({
+      scripts: {
+        attention: [step(call('transfer_to_sales'))],
+        sales: [
+          step(call('create_quote', quoteArgs)),
+          step(call('record_conversation_outcome', { intent: 'purchase', outcome: 'quoted' })),
+          step(say('Ya dejé tu cotización en revisión y una persona del equipo continuará contigo.')),
+          step(say('Te envié la cotización. ¿Me pasas el correo, nombre y apellido del administrador?')),
+        ],
+      },
+    });
+    const r = await wa('wa-e3', 'Quiero 3 licencias para miempresa.com');
+
+    expect(r).toMatchObject({ status: 'completed', agent: 'sales' });
+    expect(r.reply).not.toMatch(/revisi[oó]n|una persona/);
+    expect(inputText(h.models.sales.requests[3]!)).toContain(inJson(HUMAN_CLAIM_CORRECTION));
+    expect(h.sim.boardTasks).toEqual([]);
+  });
+
+  it('the same claim twice becomes a real escalation (never an unbacked promise)', async () => {
+    const STALL = 'Una persona del equipo continuará contigo.';
+    h = await createHarness({
+      scripts: { attention: [step(call('transfer_to_sales'))], sales: [step(say(STALL)), step(say(STALL))] },
+    });
+    const r = await wa('wa-e4', 'Quiero 3 licencias para miempresa.com');
+    expect(r).toMatchObject({ status: 'blocked', detail: GUARDRAIL.humanHandoverRequiresEscalation });
+    expect(h.sim.boardTasks.map((t) => t.reason)).toEqual([
+      `guardrail_blocked_reply:${GUARDRAIL.humanHandoverRequiresEscalation}`,
+    ]);
+  });
+
+  it('with a real escalate_to_human the hand-over text passes; via send_message without it, it is refused', async () => {
+    h = await createHarness({
+      scripts: {
+        attention: [step(call('transfer_to_sales'))],
+        sales: [
+          step(
+            call('send_message', {
+              lead_id: 'lead_wa-1',
+              thread_id: T,
+              kind: 'reply',
+              body: 'Dejé tu caso en revisión.',
+            }),
+          ),
+          step(call('escalate_to_human', { reason: 'cliente_pide_persona', lead_id: 'lead_wa-1' })),
+          step(say('Una persona del equipo continuará contigo por este medio.')),
+        ],
+      },
+    });
+    h.sim.simulateInbound(T, 'lead_wa-1', 'Quiero hablar con una persona');
+    const r = await wa('wa-e5', 'Quiero hablar con una persona');
+    expect(inputText(h.models.sales.requests[1]!)).toContain(inJson(SEND_HUMAN_CLAIM_MESSAGE));
+    expect(h.sim.delivered(T)).toEqual([]);
+    expect(r).toMatchObject({ status: 'completed', agent: 'sales' });
+    expect(h.sim.boardTasks).toHaveLength(1);
+  });
+
+  it('prompts: link first for attention, sales pacing, factura question, redacted NIT once', () => {
+    expect(PROMPTS.attention).toContain('ENLACE PRIMERO');
+    expect(PROMPTS.attention).toContain('transfer_to_sales de inmediato');
+    expect(PROMPTS.sales).toContain('RITMO EN WHATSAPP');
+    expect(PROMPTS.sales).toContain('«¿Con factura o sin factura?');
+    expect(PROMPTS.sales).toContain('Explícalo UNA sola vez');
+    expect(PROMPTS.sales).toContain('«en revisión»');
   });
 });
