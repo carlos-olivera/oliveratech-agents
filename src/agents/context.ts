@@ -1,5 +1,6 @@
 import type { AgentInputItem } from '@openai/agents';
 import type { LlmRole } from '../config/roles.js';
+import type { WaRoute } from './routing.js';
 
 /**
  * Channel identifier as defined by the platform (e.g. `web_chat`, `web_voice`). The orchestrator only
@@ -40,6 +41,18 @@ export interface OrchestratorContext {
    * create_quote / get_order_status / … results in the stored history). Optional for older RunStates.
    */
   knownOrderIds?: string[];
+  /**
+   * WhatsApp routing decided by code for this turn (agents/routing.ts): send the web link now, or the
+   * customer declined it and the turn started with sales. Optional for older RunStates.
+   */
+  waRoute?: WaRoute | null;
+  /**
+   * Invoice document asked by sales and answered with a redaction marker instead of the number:
+   * 'redacted' the first time (explain once), 'redacted_again' after that (never ask again).
+   */
+  billingDoc?: 'redacted' | 'redacted_again' | null;
+  /** Bodies of send_message calls of this run that passed the outgoing-message guardrail. */
+  sentBodies?: string[];
   evidence: ToolEvidence[];
 }
 
@@ -78,6 +91,7 @@ export function newConversationContext(input: {
     threadId: input.threadId ?? null,
     job: null,
     handoffLinkRecent: input.handoffLinkRecent === true,
+    sentBodies: [],
     evidence: [],
   };
 }

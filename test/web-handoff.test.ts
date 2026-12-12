@@ -52,8 +52,8 @@ describe('WhatsApp → web handoff against the simulated platform', () => {
                 '(el enlace es personal, vale 24 horas y se usa una vez). Si prefieres, también te atiendo por aquí.',
             ),
           ],
-          step(say('Claro, te sigo atendiendo por aquí. ¿Cuántas licencias necesitas?')),
         ],
+        sales: [step(say('Claro, te sigo atendiendo por aquí. ¿Para qué dominio y cuántas licencias?'))],
       },
     });
     h.sim.simulateInbound('thr_wa-h1', 'lead_wa-h1', 'Quiero cotizar 3 licencias para mi empresa');
@@ -71,10 +71,12 @@ describe('WhatsApp → web handoff against the simulated platform', () => {
     expect(outbound(h, 'thr_wa-h1')).toEqual([expect.stringContaining(h.sim.handoffs[0]!.url)]);
     expect(h.sim.handled.map((x) => x.note)).toEqual(['orchestrator:completed']);
 
-    // The customer stays on WhatsApp: the agent is told a link is already out.
+    // The customer stays on WhatsApp after the link: code starts the turn with sales, told a link is out.
     h.sim.simulateInbound('thr_wa-h1', 'lead_wa-h1', 'Prefiero seguir por aquí');
     await worker.runOnce();
-    expect(instructions(h.models.attention.requests[2]!)).toContain('enlace_web_ya_enviado_24h: sí');
+    expect(h.models.attention.calls).toBe(2);
+    expect(instructions(h.models.sales.requests[0]!)).toContain('enlace_web_ya_enviado_24h: sí');
+    expect(instructions(h.models.sales.requests[0]!)).toContain('ruta_whatsapp: sales_after_decline');
     expect(h.sim.handoffs).toHaveLength(1);
     expect(h.sim.outbox).toHaveLength(2);
   });

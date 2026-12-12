@@ -3,6 +3,7 @@ import type { LlmRole } from '../config/roles.js';
 import type { RoleConnection } from '../mcp/connection.js';
 import type { OrchestratorContext } from './context.js';
 import { HANDOFF_TOOL } from './handoff.js';
+import type { WaRoute } from './routing.js';
 import { HANDOFF_DESCRIPTIONS, PROMPTS } from './prompts.js';
 
 export type OtAgent = Agent<OrchestratorContext>;
@@ -13,6 +14,28 @@ export interface GraphDeps {
   models: Record<LlmRole, Model>;
   now?: () => Date;
 }
+
+/** Per-turn instructions written by code (agents/routing.ts), shown in the CONTEXTO block. */
+const WA_ROUTE_TEXT: Record<WaRoute, string> = {
+  offer_link:
+    'hay intención de compra y aún no se envió el enlace: llama create_handoff_link ahora y pega la url en ' +
+    'esta misma respuesta; como mucho una pregunta corta; no preguntes usuarios, plan, plazo ni precios',
+  offer_link_after_decline:
+    'el cliente prefiere WhatsApp pero aún no recibió el enlace: envíalo UNA vez (create_handoff_link) ' +
+    'diciendo que si prefiere seguimos por aquí; si vuelve a rechazarlo pasará a ventas',
+  sales_after_decline:
+    'el cliente ya recibió el enlace (o no se pudo generar) y prefiere WhatsApp: sigue TODO el proceso de ' +
+    'compra por aquí, sin volver a ofrecer el enlace',
+};
+
+const BILLING_DOC_TEXT: Record<'redacted' | 'redacted_again', string> = {
+  redacted:
+    'el NIT/CI llegó oculto por el canal (un marcador entre corchetes): explícalo UNA vez y ofrece sin ' +
+    'factura o ingresarlo en el enlace web; no lo vuelvas a pedir por aquí',
+  redacted_again:
+    'el NIT/CI volvió a llegar oculto y ya lo explicaste: NO lo pidas otra vez; ofrece solo sin factura o el ' +
+    'enlace web',
+};
 
 /**
  * Channel identifiers are appended by code from the run context (set by the channel bridge), so the
@@ -30,7 +53,9 @@ function contextBlock(ctx: OrchestratorContext, now: Date, handoffTool: boolean)
       const available = handoffTool && !!ctx.threadId;
       lines.push(`- enlace_web: ${available ? 'disponible' : 'no disponible (atiende todo por aquí)'}`);
       if (available) lines.push(`- enlace_web_ya_enviado_24h: ${ctx.handoffLinkRecent ? 'sí' : 'no'}`);
+      if (ctx.waRoute) lines.push(`- ruta_whatsapp: ${ctx.waRoute} (${WA_ROUTE_TEXT[ctx.waRoute]})`);
     }
+    if (ctx.billingDoc) lines.push(`- documento_factura: ${BILLING_DOC_TEXT[ctx.billingDoc]}`);
   } else {
     lines.push(`- tarea_programada: ${ctx.job ?? 'desconocida'}`);
   }

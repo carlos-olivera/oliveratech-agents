@@ -9,7 +9,9 @@ import {
 import { approvalFor } from '../approvals/policy.js';
 import {
   adSpendCapGuardrail,
+  attentionLinkBeforeQualifying,
   noSecretsInToolArgs,
+  outgoingMessageCheck,
   quoteBeforeProvisioning,
   recordEvidenceAndScreen,
   roleAllowListGuardrail,
@@ -82,6 +84,8 @@ export async function connectRole(o: RoleConnectionOptions): Promise<RoleConnect
       adSpendCapGuardrail(o.adSpendCapUsd),
       noSecretsInToolArgs,
       quoteBeforeProvisioning,
+      outgoingMessageCheck,
+      attentionLinkBeforeQualifying,
     ],
     toolOutputGuardrails: [recordEvidenceAndScreen],
     timeout: o.timeoutMs ?? 20_000,
