@@ -25,7 +25,7 @@ export class FakeSession implements WorkerSession {
   threads: FakeThread[] = [];
   calls: Array<{ role: LlmRole; tool: string; args: Record<string, unknown> }> = [];
   turns: TurnInput[] = [];
-  escalations: Array<{ reason: string; leadId: string | null; conversationId: string }> = [];
+  escalations: Array<{ reason: string; leadId: string | null; conversationId: string; role?: LlmRole }> = [];
   approvals = new Map<string, string>();
   closed = 0;
   /** Tools the fake platform does not list (e.g. an older platform without create_handoff_link). */
@@ -109,7 +109,7 @@ export class FakeSession implements WorkerSession {
     return this.turnResult(input);
   }
 
-  async escalate(reason: string, o: { leadId: string | null; conversationId: string }) {
+  async escalate(reason: string, o: { leadId: string | null; conversationId: string; role?: LlmRole }) {
     this.escalations.push({ reason, ...o });
     return true;
   }

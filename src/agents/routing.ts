@@ -8,9 +8,11 @@ import { HANDOFF_TOOL, HANDOFF_URL_RE } from './handoff.js';
  *   - the customer prefers WhatsApp before any link → the link is still sent once ("si prefieres seguimos
  *     por aquí");
  *   - the customer declines (or prefers WhatsApp) after a link was delivered or could not be generated →
- *     the turn starts directly with sales (attention never qualifies the sale itself).
+ *     the turn starts directly with sales (attention never qualifies the sale itself);
+ *   - the customer accepts the delivered link («sigo por el enlace», «perfecto, gracias», «ya entro») →
+ *     code answers with a fixed closing line: no model, never sales.
  */
-export type WaRoute = 'offer_link' | 'offer_link_after_decline' | 'sales_after_decline';
+export type WaRoute = 'offer_link' | 'offer_link_after_decline' | 'sales_after_decline' | 'link_accepted';
 
 const PURCHASE_RES: readonly RegExp[] = [
   /\b(?:comprar|compro|contratar|contrato|adquirir|cotiz\w*|presupuesto|suscrib\w*)\b/i,
@@ -18,12 +20,32 @@ const PURCHASE_RES: readonly RegExp[] = [
   /\b(?:quiero|quisiera|necesito|me interesa|busco|deseo|queremos|necesitamos)\b[^.?!\n]{0,40}(?:google\s+workspace|\bworkspace\b|\blicencias?\b|\bcorreos?\b|\bcuentas?\b|\bplan(?:es)?\b|\bg\s?suite\b)/i,
 ];
 
+/** Only an explicit preference for WhatsApp or a rejection of the link is a decline. */
 const DECLINE_RES: readonly RegExp[] = [
   /\bprefiero\b[^.?!\n]{0,40}\b(?:aqu[ií]|ac[aá]|whats\s?app|wsp|chat|por ac[aá]|por aqu[ií])/i,
-  /\b(?:sigamos|seguimos|sigo|continuemos|continuamos|contin[uú]o|mejor)\s+(?:por\s+)?(?:aqu[ií]|ac[aá]|whats\s?app|este (?:chat|medio))/i,
+  /\b(?:sigamos|seguimos|sigo|continuemos|continuamos|contin[uú]o|mejor)\s+(?:por\s+)?(?:aqu[ií]|ac[aá]|whats\s?app|wsp|este (?:chat|medio))/i,
+  /\b(?:por\s+)?(?:aqu[ií]|ac[aá])\s+(?:nom[aá]s|no m[aá]s|mejor|est[aá] bien)\b/i,
   /\bno\b[^.?!\n]{0,25}\b(?:enlace|link|web|p[aá]gina)\b/i,
-  /\b(?:no (?:quiero|puedo|voy a) (?:abrir|entrar|usar|ir))\b/i,
+  /\b(?:enlace|link|web|p[aá]gina)\b[^.?!\n]{0,20}\bno\s+(?:abre|funciona|carga|sirve|entra|me deja)\b/i,
+  /\b(?:no (?:quiero|puedo|voy a|s[eé]) (?:abrir|entrar|usar|ir|ingresar))\b/i,
 ];
+
+/**
+ * Acceptance of the delivered link: «sigo por el enlace», «lo hago en la web», «ya entro», «perfecto, gracias».
+ * Never a decline (checked first) and never a new question (a «?» goes to the agent).
+ */
+const ACCEPT_RES: readonly RegExp[] = [
+  /\b(?:sigo|seguir[eé]|contin[uú]o|continuar[eé]|voy|entro|ingreso|paso|lo hago|lo completo|lo termino)\b[^.?!\n]{0,25}\b(?:enlace|link|web|p[aá]gina|ah[ií]|all[aá])(?![a-záéíóúñ])/i,
+  /\b(?:ya|ahora)\s+(?:entro|ingreso|lo abro|abro|voy|lo reviso|lo hago)\b/i,
+  /\b(?:entro|ingreso|lo abro|abro el (?:enlace|link))\b/i,
+  /^\W*(?:ok(?:ey)?|okay|vale|listo|perfecto|genial|excelente|buen[ií]simo|de acuerdo|dale|entendido|muchas gracias|gracias|mil gracias)(?:[\s,.!¡]+(?:ok(?:ey)?|vale|listo|perfecto|genial|excelente|de acuerdo|dale|entendido|muchas gracias|gracias|mil gracias|muy amable|a ti|a vos))*[\s,.!¡😊🙏👍]*$/iu,
+];
+
+export function acceptsWebLink(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.includes('?') || declinesWebLink(t)) return false;
+  return ACCEPT_RES.some((re) => re.test(t));
+}
 
 export function hasPurchaseIntent(text: string): boolean {
   return PURCHASE_RES.some((re) => re.test(text));
@@ -102,6 +124,7 @@ export function decideWaRoute(o: {
   if (o.startAgent !== 'attention') return null;
   const declined = declinesWebLink(o.text);
   if (declined && (o.linkDelivered || o.linkFailed)) return 'sales_after_decline';
+  if (o.linkDelivered && !o.linkFailed && acceptsWebLink(o.text)) return 'link_accepted';
   if (!o.linkAvailable || o.linkDelivered || o.linkFailed) return null;
   if (declined) return 'offer_link_after_decline';
   return hasPurchaseIntent(o.text) ? 'offer_link' : null;

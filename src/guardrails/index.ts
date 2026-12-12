@@ -15,6 +15,7 @@ import { AD_TOOL_NAME_RE, isToolAllowedForRole, type LlmRole } from '../config/r
 import { containsSecret } from '../observability/redact.js';
 import {
   carriesHandoffUrl,
+  findMoneyMentions,
   handoffLinkFailedInEvidence,
   unbackedHandoffLink,
   unbackedHumanHandover,
@@ -32,6 +33,7 @@ export const GUARDRAIL = {
   handoffLinkRequiresTool: 'handoff_link_requires_tool_url',
   handoffLinkFirst: 'whatsapp_handoff_link_first',
   humanHandoverRequiresEscalation: 'human_handover_requires_escalation',
+  whatsappNoFreeTextAmounts: 'whatsapp_no_free_text_amounts',
 } as const;
 
 function textOfInput(input: string | unknown[]): string {
@@ -155,10 +157,30 @@ export const humanHandoverRequiresEscalation: RunOutputGuardrail = {
   },
 };
 
+/**
+ * (h) WhatsApp: no amounts in free text. The platform holds any free-text message with price-like amounts
+ * for human approval (free_text_contains_amounts), so the reply would never reach the customer and the
+ * conversation would stall with an escalation. Amounts travel only in transactional templates
+ * (quote_summary, charge_qr_link) whose text the platform renders. Re-prompted once; then the orchestrator
+ * sends the quote_summary template itself when there is a quote, and answers with a fixed text (no human).
+ * Listed before (a): on WhatsApp a reply with amounts is never sent, backed or not.
+ */
+export const whatsappNoFreeTextAmounts: RunOutputGuardrail = {
+  name: GUARDRAIL.whatsappNoFreeTextAmounts,
+  execute: async ({ agentOutput, context }) => {
+    const c = context.context as Partial<OrchestratorContext> | undefined;
+    if (c?.kind !== 'conversation' || c.channel !== 'whatsapp')
+      return { tripwireTriggered: false, outputInfo: { skipped: true } };
+    const amounts = findMoneyMentions(String(agentOutput ?? '')).length;
+    return { tripwireTriggered: amounts > 0, outputInfo: { amounts } };
+  },
+};
+
 export const RUN_INPUT_GUARDRAILS: InputGuardrail[] = [noSecretsInput];
 export const RUN_OUTPUT_GUARDRAILS: RunOutputGuardrail[] = [
   noSecretsOutput,
   statusRequiresProof,
+  whatsappNoFreeTextAmounts,
   noUnbackedFigures,
   handoffLinkRequiresTool,
   handoffLinkFirst,
@@ -291,15 +313,42 @@ export const SEND_HUMAN_CLAIM_MESSAGE =
   'algo quedó en revisión, y en esta conversación no hubo un escalate_to_human. Sigue el proceso con el ' +
   'siguiente paso; escala solo con un motivo real.';
 
+export const SEND_AMOUNTS_MESSAGE =
+  'Rechazado por el sistema: el mensaje NO se envió porque tiene montos en texto libre, y en WhatsApp la ' +
+  'plataforma retiene esos mensajes para revisión humana (el cliente no lo recibiría). Envía la cotización con ' +
+  'send_message kind=transactional, template_id=quote_summary y el order_id de create_quote (el texto con los ' +
+  'montos lo genera el sistema) y el QR con template_id=charge_qr_link. En tus mensajes de texto no escribas ' +
+  'montos, precios ni porcentajes: di que el detalle va en el resumen de la cotización. No escales por esto.';
+export const QUOTE_TEMPLATE_ORDER_MESSAGE =
+  'Rechazado por el sistema: la plantilla necesita el order_id que devolvió create_quote en esta conversación. ' +
+  'Si aún no cotizaste, haz check_eligibility y create_quote y vuelve a enviarla con ese order_id.';
+
+const ORDER_TEMPLATES = new Set(['quote_summary', 'charge_qr_link', 'purchase_details']);
+
 export const outgoingMessageCheck: ToolInputGuardrailDefinition = defineToolInputGuardrail({
   name: 'outgoing_message_check',
   run: async ({ toolCall, context }) => {
     if (toolCall.name !== 'send_message') return ToolGuardrailFunctionOutputFactory.allow();
     const c = context.context as Partial<OrchestratorContext> | undefined;
     if (c?.kind !== 'conversation') return ToolGuardrailFunctionOutputFactory.allow();
-    const body = parseArgs(toolCall.arguments).body;
-    if (typeof body !== 'string' || !body.trim()) return ToolGuardrailFunctionOutputFactory.allow();
+    const args = parseArgs(toolCall.arguments);
+    const template = typeof args.template_id === 'string' ? args.template_id : null;
     const evidence = c.evidence ?? [];
+    if (template && ORDER_TEMPLATES.has(template)) {
+      const known = knownOrders({ evidence, knownOrderIds: c.knownOrderIds ?? [] });
+      return typeof args.order_id === 'string' && known.has(args.order_id)
+        ? ToolGuardrailFunctionOutputFactory.allow()
+        : ToolGuardrailFunctionOutputFactory.rejectContent(QUOTE_TEMPLATE_ORDER_MESSAGE, {
+            reason: 'template_without_known_order',
+          });
+    }
+    const body = args.body;
+    if (typeof body !== 'string' || !body.trim()) return ToolGuardrailFunctionOutputFactory.allow();
+    if (c.channel === 'whatsapp' && !template && findMoneyMentions(body).length > 0) {
+      return ToolGuardrailFunctionOutputFactory.rejectContent(SEND_AMOUNTS_MESSAGE, {
+        reason: 'send_message_free_text_amounts',
+      });
+    }
     if (c.channel === 'whatsapp' && unbackedHandoffLink(body, evidence).length > 0) {
       return ToolGuardrailFunctionOutputFactory.rejectContent(SEND_LINK_FIRST_MESSAGE, {
         reason: 'send_message_link_without_url',

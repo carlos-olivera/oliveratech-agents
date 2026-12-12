@@ -47,10 +47,17 @@ export interface OrchestratorContext {
    */
   waRoute?: WaRoute | null;
   /**
+   * WhatsApp, link delivered and the turn started with attention: the attention → sales handoff is disabled
+   * (only a decline, decided by code, moves the purchase to sales). Optional for older RunStates.
+   */
+  salesHandoffBlocked?: boolean;
+  /**
    * Invoice document asked by sales and answered with a redaction marker instead of the number:
    * 'redacted' the first time (explain once), 'redacted_again' after that (never ask again).
    */
   billingDoc?: 'redacted' | 'redacted_again' | null;
+  /** Current quote of the conversation (stored with the conversation, see stores/conversations.ts). */
+  currentQuote?: { orderId: string; quoteId: string } | null;
   /** Bodies of send_message calls of this run that passed the outgoing-message guardrail. */
   sentBodies?: string[];
   evidence: ToolEvidence[];
@@ -72,6 +79,9 @@ export function toolOutputText(output: unknown): string {
 export function recordEvidence(ctx: OrchestratorContext, tool: string, output: unknown): void {
   const text = toolOutputText(output);
   ctx.evidence.push({ tool, text: text.slice(0, MAX_EVIDENCE_CHARS) });
+  // A conversation without a lead yet: the lead upsert_lead created is THE lead of this conversation from now on
+  // (code injects it into later calls, see mcp/connection.ts).
+  if (ctx.kind === 'conversation' && !ctx.leadId) ctx.leadId = leadIdIn(tool, text);
   if (ctx.evidence.length > MAX_EVIDENCE_ITEMS)
     ctx.evidence.splice(0, ctx.evidence.length - MAX_EVIDENCE_ITEMS);
 }
@@ -118,6 +128,26 @@ export const ORDER_SOURCE_TOOLS: readonly string[] = [
 ];
 const ORDER_ID_RE = /\bord_[A-Za-z0-9-]+/g;
 const FAILED_RESULT_RE = /"ok"\s*:\s*false/;
+const LEAD_ID_RE = /"lead_id"\s*:\s*"([A-Za-z0-9_][A-Za-z0-9_.:-]{0,119})"/;
+
+/** Tools whose successful result names the conversation's lead. */
+const LEAD_SOURCE_TOOLS: readonly string[] = ['upsert_lead', 'create_quote'];
+
+function leadIdIn(tool: string, text: string): string | null {
+  if (!LEAD_SOURCE_TOOLS.includes(tool) || FAILED_RESULT_RE.test(text)) return null;
+  return LEAD_ID_RE.exec(text)?.[1] ?? null;
+}
+
+/** Lead of a stored conversation (last successful upsert_lead / create_quote), when the channel gave none. */
+export function leadIdFromHistory(history: readonly AgentInputItem[]): string | null {
+  for (let k = history.length - 1; k >= 0; k--) {
+    const r = history[k] as { type?: string; name?: string; output?: unknown };
+    if (r.type !== 'function_call_result' || typeof r.name !== 'string') continue;
+    const id = leadIdIn(r.name, toolOutputText(r.output));
+    if (id) return id;
+  }
+  return null;
+}
 
 function orderIdsIn(tool: string, text: string): string[] {
   if (!ORDER_SOURCE_TOOLS.includes(tool) || FAILED_RESULT_RE.test(text)) return [];
@@ -133,6 +163,47 @@ export function orderIdsFromHistory(history: readonly AgentInputItem[]): string[
     for (const id of orderIdsIn(r.name, toolOutputText(r.output))) ids.add(id);
   }
   return [...ids];
+}
+
+const QUOTE_ID_RE = /"quote_id"\s*:\s*"([A-Za-z0-9_][A-Za-z0-9_.:-]{0,119})"/;
+
+/** order_id + quote_id of a successful create_quote result (null otherwise). */
+function quoteIn(tool: string, text: string): { orderId: string; quoteId: string } | null {
+  if (tool !== 'create_quote') return null;
+  const orderId = orderIdsIn(tool, text)[0];
+  const quoteId = QUOTE_ID_RE.exec(text)?.[1];
+  return orderId && quoteId ? { orderId, quoteId } : null;
+}
+
+/** Most recent successful create_quote of a stored history. */
+export function quoteFromHistory(
+  history: readonly AgentInputItem[],
+): { orderId: string; quoteId: string } | null {
+  for (let k = history.length - 1; k >= 0; k--) {
+    const r = history[k] as { type?: string; name?: string; output?: unknown };
+    if (r.type !== 'function_call_result' || typeof r.name !== 'string') continue;
+    const q = quoteIn(r.name, toolOutputText(r.output));
+    if (q) return q;
+  }
+  return null;
+}
+
+/** Current quote: the most recent successful create_quote of this run, else the conversation's. */
+export function currentQuote(
+  ctx: Pick<OrchestratorContext, 'evidence' | 'currentQuote'>,
+): { orderId: string; quoteId: string } | null {
+  for (let k = ctx.evidence.length - 1; k >= 0; k--) {
+    const q = quoteIn(ctx.evidence[k]!.tool, ctx.evidence[k]!.text);
+    if (q) return q;
+  }
+  return ctx.currentQuote ?? null;
+}
+
+/** Order of the current quote, else the last order known from history. */
+export function latestQuotedOrder(
+  ctx: Pick<OrchestratorContext, 'evidence' | 'knownOrderIds' | 'currentQuote'>,
+): string | null {
+  return currentQuote(ctx)?.orderId ?? ctx.knownOrderIds?.at(-1) ?? null;
 }
 
 /** Orders known to this run: from earlier turns plus order-source results recorded in this run. */

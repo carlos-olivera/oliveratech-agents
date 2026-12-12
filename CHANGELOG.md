@@ -72,6 +72,45 @@ attention offers the web link first and transfers to sales only if the customer 
     order, `set_billing_details` refuses a redaction marker as document number, helpers `delivered(threadId)`
     (what the customer received) and `toolOrder()`.
 
+- T3 follow-up 2 (production-like run: P-WA link 3/3 but 0/3 charges; P-WA-LINK acceptance sent to sales):
+  - Escalation right after `create_quote` (runs A/C): it was the per-run **budget cut**, not the prompt or a
+    guardrail. A sales call resends the long prompt and the tool schemas (≈ 10–15k input tokens, cached tokens
+    included), so the default 60k tokens / USD 0.05 per run was crossed on the 4th–5th call; the orchestrator
+    escalated (`budget_cut:sales:run_*`, through the sales connection) and answered «Una persona del equipo
+    continuará…». New per-role defaults (`ROLE_DEFAULT_BUDGET`): `sales` 250k tokens / USD 0.20 per run,
+    6M tokens / USD 2 per day; `support` 250k / USD 0.20, 3M / USD 1. Global `OT_BUDGET_*` still override every
+    role; per-role variables still win. Model-cost ceiling: ≈ USD 127.5/month (was ≈ 52.5).
+  - Free-text amounts on WhatsApp (run B, «attention» escalation with no reply): sales answered with
+    `get_prices` amounts in its final text; the worker's delivery policy held it (`free_text_amounts`) and
+    escalated through the attention connection. Now: output guardrail `whatsapp_no_free_text_amounts`
+    (re-prompt once; then code sends `quote_summary` itself, or a fixed text without amounts; never a human);
+    `outgoing_message_check` refuses a free-text `send_message` with amounts on WhatsApp with an instruction,
+    run before the approval check (`toolExecution.preApprovalInputGuardrails`), so it no longer pauses for a
+    human; order templates (`quote_summary`, `charge_qr_link`, `purchase_details`) need an `order_id` this
+    conversation quoted. Web chat keeps the human approval for free-text amounts.
+  - A template is not the reply: `TurnResult.messageSent` is true only for a free-text `send_message`, so the
+    final text after `quote_summary` / `charge_qr_link` is still delivered by the worker.
+  - Sales prompt: quote → `quote_summary` template → conditions (`accept_quote_terms`) → admin data → invoice +
+    contact e-mail → `issue_charge` → `charge_qr_link`; «a created quote is not a reason to escalate»;
+    `delivered` / `next_step` of `send_message`; first question asks domain + users together, quote, summary
+    and conditions in the same turn (QR in about 8 customer turns in the simulator, target ≤ 12).
+  - `not_found` from sales (`log_interaction`, `upsert_lead`, `create_quote`): ids were typed by the model. The
+    MCP wrapper now writes the context `lead_id` (and `thread_id` for `send_message` / `create_handoff_link`, or
+    when the model sent one) into every conversation call whose schema has them. Without a lead from the
+    channel, the lead `upsert_lead` created (this run or stored) is used. The conversation record stores the
+    known orders and the current quote (`order_id`, `quote_id`) outside the trimmed history, shown to sales as
+    `cotizacion_en_curso`.
+  - One agent per turn: acceptance of the link («sigo por el enlace», «perfecto, gracias», «ya entro», «lo hago
+    en la web», no question) → route `link_accepted`, a fixed closing line by code (no model, never sales).
+    With the link delivered and no decline, attention's handoff to sales is disabled for the turn. Only an
+    explicit preference for WhatsApp or a rejection of the link is a decline (table tested both ways). The
+    worker runs at most one work item per thread per cycle and its code escalations go through the role that
+    answered the turn.
+  - Simulator: WhatsApp free text with amounts is held (`delivered=false`, `reason=free_text_contains_amounts`,
+    `next_step`), templates rendered from the order (`quote_summary`, `charge_qr_link` only after a charge),
+    `held` list, opt-in `strictLeads` (`not_found` for unknown leads), `log_interaction` schema. New
+    `test/wa-sales-flow.test.ts`, including link → decline → QR end to end through the worker.
+
 ### Changed
 
 - WhatsApp `sales` prompt aligned with the web agent purchase flow, as separate mandatory steps: conditions →

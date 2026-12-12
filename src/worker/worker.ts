@@ -48,8 +48,14 @@ export interface WorkerSession {
   /** Whether the platform listed `tool` for the role (newer tools may be missing on older platforms). */
   hasTool(role: LlmRole, tool: string): boolean;
   runTurn(input: TurnInput): Promise<TurnResult>;
-  /** escalate_to_human with a fixed reason code (never customer text). */
-  escalate(reason: string, o: { leadId: string | null; conversationId: string }): Promise<boolean>;
+  /**
+   * escalate_to_human with a fixed reason code (never customer text), through `role`'s connection when given
+   * (the agent that ran the turn), so the audit log attributes it to that agent.
+   */
+  escalate(
+    reason: string,
+    o: { leadId: string | null; conversationId: string; role?: LlmRole },
+  ): Promise<boolean>;
   approvalStatus(id: string): Promise<string | null>;
   close(): Promise<void>;
 }
@@ -232,8 +238,18 @@ export class Worker {
       return result;
     }
 
+    // One turn per conversation per cycle: a second work item of the same thread waits for the next poll
+    // (by then the first turn has answered its messages), so two agents never act on one turn.
+    const seenThreads = new Set<string>();
     for (const item of list.items.slice(0, s.maxItemsPerCycle)) {
       if (this.stopping) break;
+      if (seenThreads.has(item.thread_id)) {
+        this.log.info('work item deferred: thread already processed this cycle', {
+          workItemId: item.work_item_id,
+        });
+        continue;
+      }
+      seenThreads.add(item.thread_id);
       const ok = await this.processItem(session, item, entries);
       if (ok) result.processed++;
       else result.failed++;
@@ -459,7 +475,10 @@ export class Worker {
     if (r.messageSent) return true;
     const body = r.reply.trim().slice(0, MAX_REPLY_CHARS);
     if (!body) return false;
-    const esc = (reason: string) => session.escalate(reason, { leadId, conversationId });
+    const role: LlmRole = (CUSTOMER_PATH_ROLES as readonly string[]).includes(r.agent ?? '')
+      ? (r.agent as LlmRole)
+      : 'attention';
+    const esc = (reason: string) => session.escalate(reason, { leadId, conversationId, role });
     if (!leadId) {
       await esc('reply_not_sent:no_lead');
       return false;
@@ -468,9 +487,6 @@ export class Worker {
       await esc('reply_not_sent:window_closed');
       return false;
     }
-    const role: LlmRole = (CUSTOMER_PATH_ROLES as readonly string[]).includes(r.agent ?? '')
-      ? (r.agent as LlmRole)
-      : 'attention';
     const args = { lead_id: leadId, thread_id: item.thread_id, kind: 'reply', body };
     const policy = approvalFor(role, 'send_message', args);
     if (policy.required) {
