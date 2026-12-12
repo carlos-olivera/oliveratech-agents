@@ -1,14 +1,9 @@
 # Assets
 
-**Pending:** `readme-banner.png`, the banner shown at the top of [README.md](../../README.md) and
-[README.es.md](../../README.es.md), does not exist yet. Until it is added the README shows the image's alt
-text.
+- `readme-banner.png` (1280×400): the banner at the top of [README.md](../../README.md) and
+  [README.es.md](../../README.es.md). Same size and style as the banner of
+  [oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform).
+- `social-preview.png` (1280×640): the image for the repository's social preview. GitHub only accepts it from
+  Settings → General → Social preview (it cannot be set through the API).
 
-When it is created:
-
-- 1280×400 PNG, the same size and style as the README banner of
-  [oliveratech-platform](https://github.com/carlos-olivera/oliveratech-platform). A separate 1280×640 image
-  can serve as this repository's social preview.
-- Same visual style as the platform banner; text: "oliveratech-agents — Seven AI agents, one MCP contract,
-  a human board".
-- No Google logos or trademarks, no screenshots with real customer data.
+Rules for new images: no Google logos or trademarks, and no screenshots with real customer data.
