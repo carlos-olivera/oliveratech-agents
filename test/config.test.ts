@@ -80,12 +80,12 @@ describe('config validation', () => {
     );
   });
 
-  it('budget defaults: USD 0.05 per run, USD 0.25 per day per role; sales/support sized for a sale; ad cap 0', () => {
+  it('budget defaults: illustrative per role; sales/support sized for a sale; ad cap 0', () => {
     expect(DEFAULT_BUDGET).toEqual({
-      runMaxTokens: 60_000,
-      runMaxUsd: 0.05,
-      dayMaxTokens: 2_000_000,
-      dayMaxUsd: 0.25,
+      runMaxTokens: 50_000,
+      runMaxUsd: 0.04,
+      dayMaxTokens: 1_500_000,
+      dayMaxUsd: 0.3,
     });
     const c = loadConfig(simEnv());
     for (const [role, b] of Object.entries(c.budgets)) {
@@ -101,7 +101,7 @@ describe('config validation', () => {
     const g = loadConfig(simEnv({ OT_BUDGET_RUN_MAX_TOKENS: '70000' }));
     expect(g.budgets.sales.runMaxTokens).toBe(70_000);
     expect(g.budgets.attention.runMaxTokens).toBe(70_000);
-    expect(g.budgets.sales.dayMaxUsd).toBe(2);
+    expect(g.budgets.sales.dayMaxUsd).toBe(ROLE_DEFAULT_BUDGET.sales!.dayMaxUsd);
   });
 
   it('MCP URL matrix: https anywhere, http only for loopback or <service>.railway.internal', () => {

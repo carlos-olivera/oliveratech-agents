@@ -167,10 +167,10 @@ describe('P-WA: why sales escalated right after create_quote (per-run budget)', 
     step(say('Te envié el resumen de tu cotización. ¿Aceptas las condiciones?')),
   ];
 
-  it('old defaults (60k tokens / USD 0.05 per run): cut on the call after create_quote → human (runs A/C)', async () => {
+  it('a tight per-run budget (the general default): cut on the call after create_quote → human (runs A/C)', async () => {
     h = await createHarness({
       usagePerCall,
-      env: { OT_BUDGET_SALES_RUN_MAX_TOKENS: '60000', OT_BUDGET_SALES_RUN_MAX_USD: '0.05' },
+      env: { OT_BUDGET_SALES_RUN_MAX_TOKENS: '50000', OT_BUDGET_SALES_RUN_MAX_USD: '0.04' },
       scripts: { sales: salesScript('thr_wa-b1') },
     });
     await seed(h, 'wa-b1', 'sales');

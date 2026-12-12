@@ -71,24 +71,26 @@ export const DEFAULT_MODELS: Readonly<Record<LlmRole, string>> = {
   qa: 'gpt-5.4-nano',
 };
 
-/** Conservative defaults; override per role with OT_BUDGET_<ROLE>_<LIMIT>. */
+/**
+ * ILLUSTRATIVE defaults so a fresh checkout runs with a hard cut. Size them for your own traffic and set
+ * the real values in the environment: OT_BUDGET_<LIMIT> (every role) and OT_BUDGET_<ROLE>_<LIMIT>.
+ */
 export const DEFAULT_BUDGET: Budget = {
-  runMaxTokens: 60_000,
-  runMaxUsd: 0.05,
-  dayMaxTokens: 2_000_000,
-  dayMaxUsd: 0.25,
+  runMaxTokens: 50_000,
+  runMaxUsd: 0.04,
+  dayMaxTokens: 1_500_000,
+  dayMaxUsd: 0.3,
 };
 
 /**
  * Customer-path roles on the stronger model (sales, support) run several tool calls per customer turn, each
- * one resending the long prompt and the tool schemas (≈ 10–15k input tokens per call): with the default
- * 60k tokens / USD 0.05 per run, sales was cut after the 4th–5th call (right after create_quote) and the
- * conversation went to a human. These are their own defaults; OT_BUDGET_* (global) and
- * OT_BUDGET_<ROLE>_* still override them.
+ * one resending the long prompt and the tool schemas: with the general per-run default, a sales turn was cut
+ * right after create_quote and the conversation went to a human. They get their own (illustrative) defaults;
+ * OT_BUDGET_* (global) and OT_BUDGET_<ROLE>_* still override them.
  */
 export const ROLE_DEFAULT_BUDGET: Readonly<Partial<Record<LlmRole, Budget>>> = {
-  sales: { runMaxTokens: 250_000, runMaxUsd: 0.2, dayMaxTokens: 6_000_000, dayMaxUsd: 2 },
-  support: { runMaxTokens: 250_000, runMaxUsd: 0.2, dayMaxTokens: 3_000_000, dayMaxUsd: 1 },
+  sales: { runMaxTokens: 200_000, runMaxUsd: 0.15, dayMaxTokens: 4_000_000, dayMaxUsd: 1.5 },
+  support: { runMaxTokens: 200_000, runMaxUsd: 0.15, dayMaxTokens: 4_000_000, dayMaxUsd: 1.5 },
 };
 
 const BUDGET_KEYS = {
