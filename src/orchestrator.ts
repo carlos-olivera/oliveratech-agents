@@ -30,10 +30,13 @@ import { HANDOFF_TOOL, handoffLinkInEvidence, safeHandoffUrl } from './agents/ha
 import {
   billingDocRedactedBefore,
   billingDocRequested,
+  contactCodePending,
   decideWaRoute,
+  joinTypedCodes,
   linkDeliveredInHistory,
   linkFailedInHistory,
   REDACTION_MARKER_RE,
+  typedContactCodes,
 } from './agents/routing.js';
 import { BudgetedModel, findBudgetError, withRunBudget, type UsageStore } from './budget/budget.js';
 import type { Config } from './config/env.js';
@@ -431,7 +434,13 @@ export class Orchestrator {
     const start = graph.agents[startName as keyof typeof graph.agents];
     // Sales asked for the invoice document: the NIT/CI in this answer is needed, so it is not minimized away.
     const billingAnswer = startName === 'sales' && billingDocRequested(past);
-    const content = minimizeForModel(input.text, { keepDocumentNumbers: billingAnswer });
+    // A contact code is pending: the 6 digits the customer typed are the code (kept whole for the model, and the
+    // only code verify_contact_code may submit; see guardrails codeTypedByCustomer).
+    const codePending = contactCodePending(past);
+    if (codePending) ctx.typedCodes = typedContactCodes(input.text);
+    const content = minimizeForModel(codePending ? joinTypedCodes(input.text) : input.text, {
+      keepDocumentNumbers: billingAnswer,
+    });
     if (billingAnswer && REDACTION_MARKER_RE.test(content)) {
       // The channel itself delivered it redacted: explain once, then never ask again (sales prompt).
       ctx.billingDoc = billingDocRedactedBefore(past) ? 'redacted_again' : 'redacted';

@@ -69,7 +69,10 @@ flowchart LR
 
 - **Camino del cliente**: `attention` hace el triaje de cada conversación y deriva a `sales` o `support`
   (también `sales` ↔ `support`). WhatsApp resuelve lo rápido; cotizar, comprar y los soportes largos pasan a
-  la web con un enlace personal por conversación cada 24 h.
+  la web con un enlace personal por conversación cada 24 h. Antes de cotizar, `sales` verifica el correo del
+  cliente con un código de un solo uso que envía la plataforma (el agente nunca lo ve; solo el número de WhatsApp
+  de la conversación no necesita código), y un dominio con registros de correo de Google pasa a revisión manual en
+  vez de venderse ([docs/agentes.md](docs/agentes.md#verificación-de-contacto)).
 - **Supervisión**: `ceo`, `finance_supervisor`, `marketing` y `qa` corren como tareas programadas (resumen
   diario, control financiero, revisión de calidad, hallazgos semanales). Las alarmas de uso de canales y el
   ciclo de captación son código, sin modelo.
@@ -94,6 +97,7 @@ cp .env.example .env    # ya apunta al simulador y sus tokens de prueba
 pnpm sim:server         # http://127.0.0.1:8787/mcp
 # en otra terminal (los agentes usan modelos de OpenAI: pon OPENAI_API_KEY en .env)
 echo "Hola, quiero 3 licencias" | pnpm chat --conversation demo-1 --lead lead_demo-1 --thread thr_demo-1
+# antes de cotizar, ventas envía un código al correo: el servidor simulado lo imprime ("[simulated inbox] …")
 pnpm approvals list     # aprobaciones humanas pendientes
 pnpm jobs run ceo-daily-digest
 pnpm marketing status   # ciclo de captación: fase, bloqueos, borradores que esperan a una persona

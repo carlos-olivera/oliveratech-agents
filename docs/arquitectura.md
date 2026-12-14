@@ -79,6 +79,10 @@ sequenceDiagram
   todo"; el código lo rechaza explícitamente.
 - Las llamadas deterministas desde código (escalamientos por corte de presupuesto, guardrail o
   aprobación pendiente) usan la misma conexión y nunca llevan texto del cliente: solo códigos de motivo.
+- Las conexiones **no envían `X-Correlation-Id`**. En la plataforma ese encabezado es el id de una conversación
+  web (se vincula al lead y habilita endpoints públicos de estado y reanudación), así que no se manda desde aquí;
+  sin él, la verificación de contacto queda ligada a la identidad del agente + el lead (ver
+  [agentes.md](agentes.md#verificación-de-contacto)).
 
 ## Evidencia y guardrails
 
@@ -91,7 +95,10 @@ en WhatsApp, que reintenta una vez y luego ofrece seguir por WhatsApp, sin escal
 Antes de llegar a la plataforma, el wrapper MCP (`src/mcp/normalize.ts`) normaliza los argumentos de
 `check_eligibility`, `get_prices` y `create_quote` (dominio, `product_type`) y rechaza con `invalid_input` lo
 que no se puede corregir; un guardrail de entrada de herramienta rechaza `confirm_provisioning_data` sin un
-pedido conocido (ver [agentes.md](agentes.md#validación-de-argumentos-y-orden-de-la-venta)).
+pedido conocido (ver [agentes.md](agentes.md#validación-de-argumentos-y-orden-de-la-venta)). Otro rechaza un
+`verify_contact_code` cuyo código no escribió el cliente en ese turno, y el wrapper completa el texto para el
+cliente de los errores de verificación de contacto y de `google_mx_manual_review` cuando la plataforma no lo
+envía (ver [agentes.md](agentes.md#verificación-de-contacto)).
 
 ## Estado en tiempo de ejecución
 

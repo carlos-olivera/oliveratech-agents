@@ -5,6 +5,7 @@
  *   pnpm sim:server [--port 8787] [--leaky]
  *
  * --leaky lists every tool to every token (a misconfigured server) to watch the client-side filter.
+ * Contact codes (send_contact_code) are printed here, as the simulated inbox of the person playing the customer.
  */
 import { parseArgs } from 'node:util';
 import { createServer } from 'node:http';
@@ -15,7 +16,10 @@ const { values } = parseArgs({
   options: { port: { type: 'string', default: '8787' }, leaky: { type: 'boolean', default: false } },
 });
 const port = Number(values.port);
-const sim = new SimulatedPlatform({ strictRoles: !values.leaky });
+const sim = new SimulatedPlatform({
+  strictRoles: !values.leaky,
+  onContactCode: (email, code) => console.log(`[simulated inbox] ${email}: tu código es ${code}`),
+});
 
 createServer((req, res) => {
   const chunks: Buffer[] = [];

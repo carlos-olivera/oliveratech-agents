@@ -3,7 +3,8 @@
  * `src/mcp/roles.ts`, v0.1 plus the messaging work queue tools and, from platform v0.3, the WhatsApp → web
  * handoff (`create_handoff_link`), channel-usage metrics (`get_channel_usage`) and, for marketing and ceo,
  * the read-only UTM attribution `get_acquisition_funnel`; for sales, the billing details and pending-balance
- * activation notice tools `get_billing_details`, `set_billing_details` and `accept_activation_notice`).
+ * activation notice tools `get_billing_details`, `set_billing_details` and `accept_activation_notice`; and, from
+ * the contact-verification release (14 Dec 2026), `send_contact_code` / `verify_contact_code` for sales).
  * Defense in depth: the platform remains
  * the authority (it only lists and executes the tools of the role bound to each bearer token); this
  * copy makes sure an agent never even
@@ -87,6 +88,11 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'accept_activation_notice',
     // Contact e-mail (required while OT_WA_REQUIRE_CONTACT_EMAIL=true) + confirmed WhatsApp number, before the QR.
     'set_contact_details',
+    // Contact verification (platform capability contact:verify): every e-mail is proven by a 6-digit code before
+    // create_quote / set_contact_details / an invoice e-mail. Sales verifies AND quotes, so the proof (bound by the
+    // platform to this agent identity + the lead) is found by the later calls of the same conversation.
+    'send_contact_code',
+    'verify_contact_code',
     'escalate_to_human',
     'send_message',
     'list_abandoned_quotes',

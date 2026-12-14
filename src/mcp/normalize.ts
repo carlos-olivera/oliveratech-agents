@@ -9,6 +9,8 @@
  * takes exactly `facts = { domain }`.
  */
 
+import { ERROR_FALLBACKS } from '../agents/contact-copy.js';
+
 export const DEFAULT_PRODUCT_TYPE = 'workspace';
 
 /** Same domain shape the platform's workspace product accepts (after its own trim/lowercase/trailing dot). */
@@ -167,4 +169,82 @@ export function normalizeToolArgs(tool: string, args: Record<string, unknown> | 
 /** MCP content for a refused call, in the platform's error envelope so agents read it like any other error. */
 export function toolErrorContent(code: string, message: string): Array<{ type: 'text'; text: string }> {
   return [{ type: 'text', text: JSON.stringify({ ok: false, error: { code, message } }) }];
+}
+
+// ------------------------------------------------------------------ results: fallback customer copy
+
+const GOOGLE_MX_CODE = 'google_mx_manual_review';
+/**
+ * What platforms before 14 Dec 2026 answered for the same DNS finding (MX at Google). Its copy claimed "another
+ * provider", which the DNS cannot show: rewritten to the manual-review code and copy, so the agent never repeats it
+ * whatever the deploy order of the two repos.
+ */
+const LEGACY_GOOGLE_MX_REASONS: Readonly<Record<string, string>> = {
+  transfer_not_available: GOOGLE_MX_CODE,
+  existing_tenant_detected_transfer_required: 'google_mx_detected',
+};
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const hasText = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+
+function errorWithCopy(v: Obj & { error: Obj }): Obj {
+  const legacy = typeof v.error.code === 'string' && v.error.code in LEGACY_GOOGLE_MX_REASONS;
+  const code = legacy ? GOOGLE_MX_CODE : v.error.code;
+  const fb = typeof code === 'string' ? ERROR_FALLBACKS[code] : undefined;
+  if (!fb) return v;
+  const details: Obj = isObj(v.error.details) ? { ...v.error.details } : {};
+  if (!legacy && hasText(details.customer_message)) return v;
+  details.customer_message = details.locked === true && fb.locked ? fb.locked : fb.customer_message;
+  if (legacy || !hasText(details.next_step)) details.next_step = fb.next_step;
+  return { ...v, error: { ...v.error, code, details } };
+}
+
+/** check_eligibility-like data: { eligible, reasons, details? } with the Google MX reason. */
+function eligibilityWithCopy(data: Obj): Obj {
+  if (!Array.isArray(data.reasons)) return data;
+  const reasons = data.reasons.map((r) =>
+    typeof r === 'string' ? (LEGACY_GOOGLE_MX_REASONS[r] ?? r) : r,
+  ) as unknown[];
+  const legacy = reasons.some((r, k) => r !== (data.reasons as unknown[])[k]);
+  if (!reasons.includes(GOOGLE_MX_CODE)) return data;
+  const details: Obj = isObj(data.details) ? { ...data.details } : {};
+  if (!legacy && hasText(details.customer_message)) return data;
+  const fb = ERROR_FALLBACKS[GOOGLE_MX_CODE]!;
+  return { ...data, reasons, details: { ...details, ...fb } };
+}
+
+function resultWithCopy(v: unknown): unknown {
+  if (!isObj(v)) return v;
+  if (v.ok === false && isObj(v.error)) return errorWithCopy(v as Obj & { error: Obj });
+  if (v.ok === true && isObj(v.data)) {
+    const data = eligibilityWithCopy(v.data);
+    return data === v.data ? v : { ...v, data };
+  }
+  return v;
+}
+
+/**
+ * MCP content of a tool result with the customer copy the agent needs: when an error of contact verification or the
+ * Google MX review (or an eligibility result with that reason) arrives without `details.customer_message`, the
+ * client fills in the fallback copy and next_step (agents/contact-copy.ts). The platform's own copy always wins;
+ * nothing else is touched.
+ */
+export function withFallbackCopy<T>(content: T): T {
+  if (!Array.isArray(content)) return content;
+  let changed = false;
+  const out = content.map((part: unknown) => {
+    if (!isObj(part) || part.type !== 'text' || typeof part.text !== 'string') return part;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(part.text);
+    } catch {
+      return part;
+    }
+    const fixed = resultWithCopy(parsed);
+    if (fixed === parsed) return part;
+    changed = true;
+    return { ...part, text: JSON.stringify(fixed) };
+  });
+  return changed ? (out as T) : content;
 }

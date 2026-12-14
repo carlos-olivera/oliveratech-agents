@@ -1,6 +1,7 @@
 import type { AgentInputItem, ModelRequest } from '@openai/agents';
 import { afterEach, describe, expect, it } from 'vitest';
 import { acceptsWebLink, decideWaRoute, declinesWebLink } from '../src/agents/routing.js';
+import { EMAIL_CODE_SENT_ES } from '../src/agents/contact-copy.js';
 import { PROMPTS } from '../src/agents/prompts.js';
 import { GUARDRAIL, QUOTE_TEMPLATE_ORDER_MESSAGE, SEND_AMOUNTS_MESSAGE } from '../src/guardrails/index.js';
 import { withConversationIds } from '../src/mcp/connection.js';
@@ -194,7 +195,11 @@ describe('P-WA: why sales escalated right after create_quote (per-run budget)', 
   });
 
   it('new sales defaults: the same turn quotes and sends quote_summary, no escalation', async () => {
-    h = await createHarness({ usagePerCall, scripts: { sales: salesScript('thr_wa-b2') } });
+    h = await createHarness({
+      sim: { contactVerification: false },
+      usagePerCall,
+      scripts: { sales: salesScript('thr_wa-b2') },
+    });
     await seed(h, 'wa-b2', 'sales');
     h.sim.simulateInbound('thr_wa-b2', LEAD, 'miempresa.com, 10 usuarios');
     const r = await h.orchestrator.runTurn({
@@ -224,6 +229,7 @@ describe('WhatsApp: amounts only in transactional templates', () => {
 
   it('a final reply with prices is re-prompted once (no hold, no human) and the agent sends quote_summary', async () => {
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('get_prices', { product_type: 'workspace' })),
@@ -251,6 +257,7 @@ describe('WhatsApp: amounts only in transactional templates', () => {
   it('amounts twice: CODE sends quote_summary and a fixed text; the quote stays known for the next turn', async () => {
     const PRICEY = 'Son Bs 1.234,50 en total.';
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: { sales: [step(call('create_quote', QUOTE)), step(say(PRICEY)), step(say(PRICEY))] },
     });
     await seed(h, 'wa-m2', 'sales');
@@ -304,6 +311,7 @@ describe('WhatsApp: amounts only in transactional templates', () => {
 
   it('send_message with free-text amounts is refused with an instruction (no approval pause, no hold)', async () => {
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('create_quote', QUOTE)),
@@ -430,7 +438,7 @@ describe('sales gets the conversation lead_id / thread_id (not_found after the h
 
   it('mistyped lead ids from sales reach the platform as the conversation lead (strict platform: no not_found)', async () => {
     h = await createHarness({
-      sim: { strictLeads: true },
+      sim: { contactVerification: false, strictLeads: true },
       scripts: {
         sales: [
           step(call('log_interaction', { lead_id: 'lead_wa-l', summary: 'dominio' })),
@@ -486,6 +494,7 @@ describe('the current quote survives history trimming', () => {
 
   it('order_id / quote_id are stored with the conversation and shown to sales after the create_quote result is trimmed', async () => {
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('create_quote', QUOTE)),
@@ -521,12 +530,13 @@ describe('the current quote survives history trimming', () => {
   });
 });
 
-describe('P-WA end to end through the worker (link → decline → sales → QR in ≤ 12 customer turns)', () => {
+describe('P-WA end to end through the worker (link → decline → sales → verified e-mail → QR → paid in ≤ 12 customer turns)', () => {
   let h: Harness;
   afterEach(async () => h?.orchestrator.close());
   const T = 'thr_wa-e2e';
+  const EMAIL = 'ana.perez@example.com';
 
-  it('one agent per turn, quote and QR by template, no held message and no escalation', async () => {
+  it('one agent per turn, e-mail code before the quote, quote and QR by template, paid; no held message and no escalation', async () => {
     const order = () => lastOrder(h);
     h = await createHarness({
       sim: { strictLeads: true },
@@ -540,18 +550,28 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
           ],
         ],
         sales: [
-          // decline → several data points in one question
-          step(say('Perfecto, seguimos por aquí. ¿Cuál es tu dominio y cuántos usuarios necesitas?')),
-          // domain + users → quote + summary template + conditions, same turn
-          step(call('log_interaction', { lead_id: 'lead_wa-I', summary: 'dominio y usuarios' })),
+          // decline → domain, users and e-mail in one question
+          step(
+            say(
+              'Perfecto, seguimos por aquí. ¿Cuál es tu dominio, cuántos usuarios necesitas y cuál es tu correo? A ese correo te mando un código de 6 dígitos para confirmar que es tuyo.',
+            ),
+          ),
+          // domain + users + e-mail → eligibility, prices, one read-back
+          step(call('log_interaction', { lead_id: 'lead_wa-I', summary: 'dominio, usuarios y correo' })),
           step(call('check_eligibility', { product_type: 'workspace', facts: { domain: 'miempresa.com' } })),
           step(call('get_prices', { product_type: 'workspace' })),
+          step(say(`Anoto: dominio miempresa.com, 10 usuarios y tu correo ${EMAIL}. ¿Es correcto?`)),
+          // yes → the code goes to the e-mail (never to the model)
+          step(call('send_contact_code', { lead_id: LEAD, channel: 'email', email: EMAIL })),
+          step(say(EMAIL_CODE_SENT_ES)),
+          // the customer types the code → verify, quote, summary and conditions in the same turn
+          () => [call('verify_contact_code', { lead_id: LEAD, code: h.sim.lastContactCode(EMAIL)! })],
           step(call('create_quote', QUOTE)),
           () => [quoteSummary(h, T)],
           step(call('get_policy', { policy_key: 'quote-validity' })),
           step(
             say(
-              'Te envié el resumen de tu cotización. La cotización vence en 24 horas. ¿Aceptas las condiciones?',
+              'Listo, tu correo quedó confirmado. Te envié el resumen de tu cotización. La cotización vence en 24 horas. ¿Aceptas las condiciones?',
             ),
           ),
           // acceptance → admin data question
@@ -581,15 +601,17 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
               },
             }),
           ],
-          step(say('¿Con factura o sin factura? Y pásame tu correo para la confirmación, por favor.')),
           step(
-            say('Anoto: sin factura, correo ana.perez@example.com y este número de WhatsApp. ¿Es correcto?'),
+            say(
+              `¿Con factura o sin factura? Te enviaremos la confirmación del pago y de tu licencia a ${EMAIL}. ¿Usamos este número de WhatsApp como celular de contacto?`,
+            ),
           ),
           () => [call('set_billing_details', { order_id: order().order_id, invoice_requested: false })],
+          // the verified e-mail and the WhatsApp number of the conversation (no code)
           () => [
             call('set_contact_details', {
               order_id: order().order_id,
-              contact_email: 'ana.perez@example.com',
+              contact_email: EMAIL,
               use_whatsapp_number: true,
               customer_confirmed: true,
             }),
@@ -605,6 +627,13 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
             }),
           ],
           step(say('Cuando pagues, escríbeme "ya pagué" y te confirmo.')),
+          // «ya pagué» → only get_order_status says it is paid
+          () => [call('get_order_status', { order_id: order().order_id })],
+          step(
+            say(
+              '¡Gracias! Tu pago está confirmado. Te avisaremos por correo cuando tu licencia quede lista.',
+            ),
+          ),
         ],
       },
     });
@@ -622,18 +651,25 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
       sleep: async () => {},
       random: () => 1,
     });
-    const customer = [
+    const customer: Array<string | (() => string)> = [
       'Hola, quiero Google Workspace para mi empresa',
       'prefiero seguir por aquí por WhatsApp',
-      'miempresa.com, 10 usuarios',
+      `miempresa.com, 10 usuarios, ${EMAIL}`,
+      'Sí',
+      // The customer reads the code in their inbox and types it with a space.
+      () => `${h.sim.lastContactCode(EMAIL)!.slice(0, 3)} ${h.sim.lastContactCode(EMAIL)!.slice(3)}`,
       'Sí, acepto',
       'admin@miempresa.com, Ana Pérez',
       'Sí, es correcto',
-      'Sin factura. Mi correo es ana.perez@example.com',
-      'Sí',
+      'Sin factura. Sí, este número',
+      () => {
+        h.sim.simulatePayment(order().order_id);
+        return 'ya pagué';
+      },
     ];
     const actors: string[][] = [];
-    for (const text of customer) {
+    for (const msg of customer) {
+      const text = typeof msg === 'string' ? msg : msg();
       const before = h.sim.calls.length;
       const modelCalls = { attention: h.models.attention.calls, sales: h.models.sales.calls };
       h.sim.simulateInbound(T, LEAD, text);
@@ -649,9 +685,10 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
 
     const delivered = h.sim.delivered(T);
     expect(delivered[0]).toContain(h.sim.handoffs[0]!.url);
+    expect(delivered).toContain(EMAIL_CODE_SENT_ES);
     expect(delivered).toContainEqual(expect.stringMatching(/^Resumen de tu cotización: 10 usuario\(s\)/));
     expect(delivered).toContainEqual(expect.stringContaining('Tu QR de pago'));
-    expect(delivered.at(-1)).toBe('Cuando pagues, escríbeme "ya pagué" y te confirmo.');
+    expect(delivered.at(-1)).toMatch(/Tu pago está confirmado/);
     // Free text never carried amounts; nothing held; nobody escalated; no not_found.
     expect(h.sim.held).toEqual([]);
     expect(h.sim.boardTasks).toEqual([]);
@@ -663,6 +700,8 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
     expect(salesTools).toEqual([
       'check_eligibility',
       'get_prices',
+      'send_contact_code',
+      'verify_contact_code',
       'create_quote',
       'get_policy',
       'accept_quote_terms',
@@ -670,12 +709,21 @@ describe('P-WA end to end through the worker (link → decline → sales → QR 
       'set_billing_details',
       'set_contact_details',
       'issue_charge',
+      'get_order_status',
     ]);
+    // The model saw the code only as the customer typed it (joined), never in a tool result.
+    const code = h.sim.lastContactCode(EMAIL)!;
+    const results = h.models.sales.requests
+      .flatMap((r) => (Array.isArray(r.input) ? r.input : []))
+      .filter((i) => (i as { type?: string }).type === 'function_call_result');
+    expect(JSON.stringify(results)).not.toContain(code);
     expect(order()).toMatchObject({
       termsAccepted: true,
-      state: 'charge_issued',
+      state: 'paid',
+      paid: true,
       billing: { invoice: false },
-      contactEmail: 'ana.perez@example.com',
+      contactEmail: EMAIL,
+      phoneSource: 'whatsapp',
     });
   });
 });

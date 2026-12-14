@@ -10,6 +10,7 @@ import { approvalFor } from '../approvals/policy.js';
 import {
   adSpendCapGuardrail,
   attentionLinkBeforeQualifying,
+  codeTypedByCustomer,
   noSecretsInToolArgs,
   outgoingMessageCheck,
   quoteBeforeProvisioning,
@@ -19,7 +20,7 @@ import {
 import type { OrchestratorContext } from '../agents/context.js';
 import { CODE_ONLY_TOOLS, ROLE_TOOLS, type LlmRole } from '../config/roles.js';
 import type { Logger } from '../observability/logger.js';
-import { normalizeToolArgs, toolErrorContent } from './normalize.js';
+import { normalizeToolArgs, toolErrorContent, withFallbackCopy } from './normalize.js';
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -53,14 +54,15 @@ export interface RoleConnection {
 /**
  * Streamable HTTP server whose calls go through normalizeToolArgs first (mcp/normalize.ts): fixable
  * arguments are fixed, the rest is answered locally with an `invalid_input` error the model can act on,
- * without a platform round trip. Every path (model tools and code calls) uses callTool.
+ * without a platform round trip. Results get the fallback customer copy (withFallbackCopy) when the platform sent
+ * none. Every path (model tools and code calls) uses callTool.
  */
 class NormalizingMcpServer extends MCPServerStreamableHttp {
   override async callTool(...[tool, args, ...rest]: Parameters<MCPServerStreamableHttp['callTool']>) {
     const n = normalizeToolArgs(tool, args);
     if (!n.ok)
       return toolErrorContent(n.code, n.message) as Awaited<ReturnType<MCPServerStreamableHttp['callTool']>>;
-    return super.callTool(tool, n.args, ...rest);
+    return withFallbackCopy(await super.callTool(tool, n.args, ...rest));
   }
 }
 
@@ -108,6 +110,12 @@ export async function connectRole(o: RoleConnectionOptions): Promise<RoleConnect
     url: o.url,
     name: `platform_${o.role}`,
     cacheToolsList: true,
+    // Deliberately NO X-Correlation-Id. The platform binds contact verifications to that header when present (else to
+    // "agent:<agentId>:lead:<leadId>"), but it also treats it as a web conversation id: for attention it links the
+    // id to the lead (upsert_lead / log_interaction), and public endpoints answer payment status and mint a web resume
+    // token for a linked id. Without it the binding is this agent identity + the lead, stable across turns, runs and
+    // restarts; sales verifies the e-mail AND quotes / sets contacts, so the proof is always found
+    // (docs/agentes.md, "Verificación de contacto").
     requestInit: { headers: { authorization: `Bearer ${o.token}` } },
     ...(o.fetch ? { fetch: o.fetch } : {}),
     toolFilter: createMCPToolStaticFilter({ allowed }),
@@ -118,6 +126,7 @@ export async function connectRole(o: RoleConnectionOptions): Promise<RoleConnect
       quoteBeforeProvisioning,
       outgoingMessageCheck,
       attentionLinkBeforeQualifying,
+      codeTypedByCustomer,
     ],
     toolOutputGuardrails: [recordEvidenceAndScreen],
     timeout: o.timeoutMs ?? 20_000,

@@ -1,6 +1,22 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
+import {
+  CONTACT_CODE_ATTEMPTS_ES,
+  CONTACT_CODE_EXPIRED_ES,
+  CONTACT_CODE_INVALID_ES,
+  CONTACT_CODE_NOT_REQUESTED_ES,
+  CONTACT_CODE_RATE_LIMITED_ES,
+  CONTACT_CODE_SEND_FAILED_ES,
+  CONTACT_EMAIL_INVALID_ES,
+  EMAIL_CODE_SENT_ES,
+  EMAIL_NOT_VERIFIED_ES,
+  EMAIL_VERIFICATION_REQUEST_ES,
+  EMAIL_VERIFIED_ES,
+  ERROR_FALLBACKS,
+  GOOGLE_MX_MANUAL_REVIEW_ES,
+  PHONE_VERIFICATION_UNAVAILABLE_ES,
+} from '../agents/contact-copy.js';
 import { LLM_ROLES, ROLE_TOOLS, type LlmRole } from '../config/roles.js';
 
 /**
@@ -33,6 +49,38 @@ export interface SimOptions {
    * with a lead_id, get_lead and create_quote answer not_found for an unknown lead_id, like the platform.
    */
   strictLeads?: boolean;
+  /**
+   * Contact verification gate (platform, 14 Dec 2026), default true: create_quote answers email_not_verified until an
+   * e-mail was verified in the conversation (send_contact_code → verify_contact_code), and set_contact_details /
+   * set_billing_details invoice_email take only verified e-mails. false = a platform before that release.
+   */
+  contactVerification?: boolean;
+  /** Domains whose MX points to Google (check_eligibility / create_quote → google_mx_manual_review). */
+  googleMxDomains?: readonly string[];
+  /**
+   * The simulated inbox: called with each contact code "e-mailed" (the local sim server prints it for the person
+   * playing the customer). Never part of a tool result.
+   */
+  onContactCode?: (emailMasked: string, code: string) => void;
+}
+
+/** Fake domain with Google MX records in the simulator (default of SimOptions.googleMxDomains). */
+export const SIM_GOOGLE_MX_DOMAIN = 'registros-google.example';
+/** Same limits as the platform: wrong codes per code, codes sent per conversation. */
+export const SIM_CODE_MAX_ATTEMPTS = 5;
+export const SIM_CODES_PER_CONVERSATION = 5;
+
+/**
+ * One contact code of the simulator. The code reaches only the simulated inbox (tests: lastContactCode; the local sim
+ * server: onContactCode), never a tool result.
+ */
+interface SimContactCode {
+  conversation: string;
+  email: string;
+  code: string;
+  attempts: number;
+  expired: boolean;
+  superseded: boolean;
 }
 
 /** Tool failure with a platform error code (`{ ok: false, error: { code } }`). */
@@ -145,8 +193,10 @@ interface SimOrder {
   termsAccepted?: boolean;
   /** Set by set_billing_details: invoice document or "sin factura". */
   billing?: { invoice: boolean; documentNumber?: string; legalName?: string };
-  /** Set by set_contact_details. */
+  /** Set by set_contact_details (always an e-mail verified in the conversation while the gate is on). */
   contactEmail?: string;
+  /** Set by set_contact_details: the WhatsApp number of the conversation (no code) or none. */
+  phoneSource?: 'whatsapp' | null;
   /** Licences quoted (create_quote quantity). */
   quantity?: number;
 }
@@ -221,6 +271,7 @@ const SHAPES: Record<string, z.ZodRawShape> = {
     document_number: z.string().optional(),
     complement: z.string().optional(),
     legal_name: z.string().optional(),
+    invoice_email: z.string().optional(),
   },
   accept_activation_notice: { order_id: z.string(), quote_id: z.string(), accepted: z.boolean() },
   set_contact_details: {
@@ -229,6 +280,17 @@ const SHAPES: Record<string, z.ZodRawShape> = {
     contact_phone: z.string().optional(),
     use_whatsapp_number: z.boolean().optional(),
     customer_confirmed: z.literal(true),
+  },
+  send_contact_code: {
+    lead_id: z.string(),
+    channel: z.enum(['email', 'phone']),
+    email: z.string().optional(),
+    phone: z.string().optional(),
+  },
+  verify_contact_code: {
+    lead_id: z.string(),
+    code: z.string(),
+    channel: z.enum(['email', 'phone']).optional(),
   },
   open_case: {
     lead_id: z.string(),
@@ -276,6 +338,23 @@ const HANDOFF_MAX_PER_DAY = 5;
 
 const WINDOW_MS = 24 * 3_600_000;
 
+const SIM_EMAIL_RE = /^[^\s@]{1,64}@[a-z0-9.-]+\.[a-z]{2,24}$/i;
+const maskEmail = (e: string) => `${e[0]}***@${e.split('@')[1]}`;
+
+/** A platform error with the platform's customer copy (agents/contact-copy.ts mirrors it). */
+function copyError(
+  code: string,
+  extra: Record<string, unknown> = {},
+  customerMessage?: string,
+): SimToolError {
+  const fb = ERROR_FALLBACKS[code]!;
+  return new SimToolError(code, code, {
+    ...extra,
+    customer_message: customerMessage ?? fb.customer_message,
+    next_step: fb.next_step,
+  });
+}
+
 export class SimulatedPlatform {
   readonly calls: SimCall[] = [];
   readonly outbox: Array<{ message_id: string; band: string; kind: string; role: LlmRole }> = [];
@@ -320,6 +399,14 @@ export class SimulatedPlatform {
   acquisition: Record<string, unknown> | ((days: number) => Record<string, unknown>) = (d) =>
     sampleAcquisition(d);
   channelEnabled = true;
+  /** Contact codes sent (test helpers read them; no tool result ever carries one). */
+  private readonly contactCodes: SimContactCode[] = [];
+  /** Verified e-mails per conversation key (lowercase). */
+  private readonly verifiedEmails = new Map<string, Set<string>>();
+  /** send_contact_code fails like a provider outage while true (tests). */
+  codeDeliveryFails = false;
+  /** X-Correlation-Id headers received, per role (tests assert what the client sends). */
+  readonly correlationIds: Array<{ role: LlmRole; value: string | null }> = [];
   private readonly roleByToken: Map<string, LlmRole>;
   private seq = 0;
   private tick = 0;
@@ -346,6 +433,122 @@ export class SimulatedPlatform {
     return (this.threads.get(threadId)?.messages ?? [])
       .filter((m) => m.direction === 'outbound' && m.text !== null)
       .map((m) => m.text!);
+  }
+
+  /**
+   * Test helper — the e-mail the customer would receive: the newest code sent to `email` (or to anyone). Tool results
+   * never contain it; a test plays the customer reading their inbox.
+   */
+  lastContactCode(email?: string): string | null {
+    const e = email?.toLowerCase();
+    return this.contactCodes.filter((c) => !e || c.email === e).at(-1)?.code ?? null;
+  }
+
+  /** Test/demo helper: what the signed payment webhook does (only the platform confirms a payment). */
+  simulatePayment(orderId: string): void {
+    const o = this.orders.get(orderId);
+    if (!o || o.state !== 'charge_issued') throw new Error('No QR issued for this order');
+    o.paid = true;
+    o.state = 'paid';
+  }
+
+  /** Test helper: the pending codes expire (the platform's AUTH_OTP_TTL_MINUTES elapsed). */
+  expireContactCodes(): void {
+    for (const c of this.contactCodes) c.expired = true;
+  }
+
+  /** Test helper: e-mails verified for a lead in any conversation of the simulator. */
+  verifiedEmailsOf(leadId: string): string[] {
+    return [...this.verifiedEmails.entries()]
+      .filter(([k]) => k.endsWith(`:lead:${leadId}`))
+      .flatMap(([, v]) => [...v]);
+  }
+
+  /**
+   * Conversation key of a call, like the platform: the client's X-Correlation-Id when it sent one, else the agent
+   * identity (here the role) + the lead.
+   */
+  private conversationKey(role: LlmRole, leadId: string, cid: string | null): string {
+    return cid ? `cid:${cid}` : `agent:${role}:lead:${leadId}`;
+  }
+
+  private emailVerified(conv: string, email: string): boolean {
+    return this.verifiedEmails.get(conv)?.has(email.trim().toLowerCase()) ?? false;
+  }
+
+  private gateOn(): boolean {
+    return this.opts.contactVerification !== false;
+  }
+
+  private googleMx(domain: unknown): boolean {
+    const list = this.opts.googleMxDomains ?? [SIM_GOOGLE_MX_DOMAIN];
+    return typeof domain === 'string' && list.includes(domain.toLowerCase());
+  }
+
+  private sendContactCode(conv: string, a: Record<string, unknown>): Record<string, unknown> {
+    if (a.channel === 'phone') {
+      // The WhatsApp phone-code template is not configured (WHATSAPP_CONTACT_CODE_TEMPLATE unset), as in production
+      // today: a typed mobile cannot be verified; the purchase continues with the verified e-mail.
+      throw copyError('phone_verification_unavailable', {}, PHONE_VERIFICATION_UNAVAILABLE_ES);
+    }
+    const email = typeof a.email === 'string' ? a.email.trim().toLowerCase() : '';
+    if (!SIM_EMAIL_RE.test(email))
+      throw new SimToolError('datos_contacto_invalidos', 'Contact value is not valid', {
+        problems: ['invalid:contact_email'],
+        customer_message: CONTACT_EMAIL_INVALID_ES,
+        next_step:
+          'Say customer_message word for word, then call send_contact_code with the corrected value.',
+      });
+    if (this.emailVerified(conv, email))
+      return { status: 'already_verified', channel: 'email', email_masked: maskEmail(email) };
+    const mine = this.contactCodes.filter((c) => c.conversation === conv);
+    if (mine.length >= SIM_CODES_PER_CONVERSATION)
+      throw copyError('contact_code_rate_limited', {}, CONTACT_CODE_RATE_LIMITED_ES);
+    if (this.codeDeliveryFails) throw copyError('contact_code_send_failed', {}, CONTACT_CODE_SEND_FAILED_ES);
+    for (const c of mine) c.superseded = true;
+    // Deterministic fake code (never returned by a tool): 6 digits.
+    const code = String(100000 + (((this.contactCodes.length + 1) * 734_591) % 900000));
+    this.contactCodes.push({
+      conversation: conv,
+      email,
+      code,
+      attempts: 0,
+      expired: false,
+      superseded: false,
+    });
+    this.opts.onContactCode?.(maskEmail(email), code);
+    return {
+      status: 'code_sent',
+      channel: 'email',
+      email_masked: maskEmail(email),
+      expires_in_minutes: 10,
+      customer_message: EMAIL_CODE_SENT_ES,
+      next_step: 'Say customer_message word for word and WAIT for the customer to type the 6 digits.',
+    };
+  }
+
+  private verifyContactCode(conv: string, a: Record<string, unknown>): Record<string, unknown> {
+    const pending = this.contactCodes.filter((c) => c.conversation === conv && !c.superseded).at(-1);
+    if (!pending) throw copyError('contact_code_not_requested', {}, CONTACT_CODE_NOT_REQUESTED_ES);
+    if (pending.expired) throw copyError('contact_code_expired', {}, CONTACT_CODE_EXPIRED_ES);
+    if (pending.attempts >= SIM_CODE_MAX_ATTEMPTS)
+      throw copyError('contact_code_attempts_exceeded', { locked: false }, CONTACT_CODE_ATTEMPTS_ES);
+    pending.attempts++;
+    const typed = typeof a.code === 'string' ? a.code.replace(/[\s-]/g, '') : '';
+    if (typed !== pending.code) {
+      if (pending.attempts >= SIM_CODE_MAX_ATTEMPTS)
+        throw copyError('contact_code_attempts_exceeded', { locked: false }, CONTACT_CODE_ATTEMPTS_ES);
+      throw copyError(
+        'contact_code_invalid',
+        { attempts_left: SIM_CODE_MAX_ATTEMPTS - pending.attempts },
+        CONTACT_CODE_INVALID_ES,
+      );
+    }
+    pending.superseded = true;
+    const set = this.verifiedEmails.get(conv) ?? new Set<string>();
+    set.add(pending.email);
+    this.verifiedEmails.set(conv, set);
+    return { status: 'verified', channel: 'email', customer_message: EMAIL_VERIFIED_ES };
   }
 
   /** Test helper: tool names called on the platform, in order (optionally for one role). */
@@ -417,8 +620,14 @@ export class SimulatedPlatform {
       .slice(0, limit);
   }
 
-  private handle(role: LlmRole, tool: string, a: Record<string, unknown>): unknown {
+  private handle(
+    role: LlmRole,
+    tool: string,
+    a: Record<string, unknown>,
+    cid: string | null = null,
+  ): unknown {
     const str = (k: string) => (typeof a[k] === 'string' ? (a[k] as string) : '');
+    const conv = () => this.conversationKey(role, str('lead_id'), cid);
     if (
       this.opts.strictLeads &&
       ['get_lead', 'upsert_lead', 'log_interaction', 'create_quote'].includes(tool) &&
@@ -484,9 +693,28 @@ export class SimulatedPlatform {
           /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(facts.domain);
         if (str('product_type') !== 'workspace' || keys.length !== 1 || !domainOk)
           throw new SimToolError('invalid_input', 'Invalid product facts');
+        if (this.googleMx(facts.domain))
+          return {
+            eligible: false,
+            reasons: ['google_mx_manual_review', 'google_mx_detected'],
+            details: {
+              customer_message: GOOGLE_MX_MANUAL_REVIEW_ES,
+              next_step: ERROR_FALLBACKS.google_mx_manual_review!.next_step,
+            },
+          };
         return { eligible: true, reasons: [] };
       }
       case 'create_quote': {
+        // Like the platform: eligibility (Google MX) first, then the contact gate, before anything is written.
+        const facts = (a.facts ?? {}) as Record<string, unknown>;
+        if (this.googleMx(facts.domain))
+          throw copyError(
+            'google_mx_manual_review',
+            { reasons: ['google_mx_manual_review', 'google_mx_detected'] },
+            GOOGLE_MX_MANUAL_REVIEW_ES,
+          );
+        if (this.gateOn() && !this.verifiedEmails.get(conv())?.size)
+          throw copyError('email_not_verified', { required: 'contact_email' }, EMAIL_VERIFICATION_REQUEST_ES);
         const qty = typeof a.quantity === 'number' ? a.quantity : 1;
         const amount = SAMPLE_UNIT_MINOR * qty;
         const order = this.id('ord');
@@ -579,6 +807,8 @@ export class SimulatedPlatform {
       }
       case 'set_billing_details': {
         const sinFactura = a.invoice_requested === false;
+        if (this.gateOn() && str('invoice_email') && !this.emailVerified(conv(), str('invoice_email')))
+          throw copyError('email_not_verified', { field: 'invoice_email' }, EMAIL_NOT_VERIFIED_ES);
         // Like the platform: a redaction marker is never a document number.
         if (!sinFactura && /\[[A-Z_]+\]/.test(str('document_number')))
           throw new SimToolError('nit_invalid', 'Document number is a redaction marker');
@@ -596,9 +826,27 @@ export class SimulatedPlatform {
       case 'set_contact_details': {
         if (!str('contact_email')) throw new SimToolError('datos_contacto_faltantes');
         const o = this.orders.get(str('order_id'));
-        if (o) o.contactEmail = str('contact_email');
-        return { status: 'saved', contact: { email_masked: 'c***@example.com', phone_source: 'whatsapp' } };
+        // The e-mail must be verified in the conversation of the order's lead; a typed mobile cannot be verified
+        // here (phone_verification_unavailable); the WhatsApp number of the conversation needs no code.
+        const key = this.conversationKey(role, o?.lead_id ?? '', cid);
+        if (this.gateOn() && !this.emailVerified(key, str('contact_email')))
+          throw copyError('email_not_verified', { field: 'contact_email' }, EMAIL_NOT_VERIFIED_ES);
+        if (str('contact_phone'))
+          throw copyError('phone_verification_unavailable', {}, PHONE_VERIFICATION_UNAVAILABLE_ES);
+        const phoneSource = a.use_whatsapp_number === true ? 'whatsapp' : null;
+        if (o) {
+          o.contactEmail = str('contact_email');
+          o.phoneSource = phoneSource;
+        }
+        return {
+          status: 'saved',
+          contact: { email_masked: maskEmail(str('contact_email')), phone_source: phoneSource },
+        };
       }
+      case 'send_contact_code':
+        return this.sendContactCode(conv(), a);
+      case 'verify_contact_code':
+        return this.verifyContactCode(conv(), a);
       case 'record_conversation_outcome':
         this.outcomes.push({ ...a });
         return { ok: true, recorded: true };
@@ -756,7 +1004,7 @@ export class SimulatedPlatform {
     };
   }
 
-  private buildServer(role: LlmRole): McpServer {
+  private buildServer(role: LlmRole, cid: string | null): McpServer {
     const server = new McpServer({ name: 'oliveratech-platform-sim', version: '0.1.0' });
     const omit = new Set(this.opts.omitTools ?? []);
     const names = (this.opts.strictRoles === false ? ALL_TOOLS : ROLE_TOOLS[role]).filter(
@@ -774,7 +1022,7 @@ export class SimulatedPlatform {
             | { ok: true; data: unknown }
             | { ok: false; error: { code: string; message: string; details?: Record<string, unknown> } };
           try {
-            result = { ok: true, data: this.handle(role, name, a) };
+            result = { ok: true, data: this.handle(role, name, a, cid) };
           } catch (e) {
             const code = e instanceof SimToolError ? e.code : 'not_found';
             const details = e instanceof SimToolError ? e.details : undefined;
@@ -801,7 +1049,11 @@ export class SimulatedPlatform {
     if (!role) return new Response(JSON.stringify({ error: 'unauthenticated' }), { status: 401 });
     if (req.method !== 'POST')
       return new Response(JSON.stringify({ error: 'method_not_allowed' }), { status: 405 });
-    const server = this.buildServer(role);
+    // Validated like the platform (WEB_CID_RE); anything else is ignored.
+    const header = req.headers.get('x-correlation-id');
+    const cid = header && /^[A-Za-z0-9_-]{8,64}$/.test(header) ? header : null;
+    this.correlationIds.push({ role, value: header });
+    const server = this.buildServer(role, cid);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

@@ -68,7 +68,10 @@ flowchart LR
 
 - **Customer path** — `attention` triages every conversation and hands off to `sales` or `support`
   (`sales` ↔ `support` too). WhatsApp handles quick questions; quoting, buying and long support move to the
-  web through one personal handoff link per conversation per 24 h.
+  web through one personal handoff link per conversation per 24 h. Before any quote, `sales` verifies the
+  customer's e-mail with a one-time code the platform sends (the agent never sees it; only the WhatsApp number of
+  the conversation needs no code), and a domain with Google mail records goes to a manual review instead of a
+  sale ([docs/agentes.md](docs/agentes.md#verificación-de-contacto)).
 - **Supervision** — `ceo`, `finance_supervisor`, `marketing` and `qa` run as scheduled jobs (daily digest,
   finance check, QA review, weekly insights). Channel-usage alarms and the acquisition cycle are plain code,
   no model.
@@ -93,6 +96,7 @@ cp .env.example .env    # already points at the simulator and its test tokens
 pnpm sim:server         # http://127.0.0.1:8787/mcp
 # in another terminal (agents call OpenAI models: set OPENAI_API_KEY in .env)
 echo "Hola, quiero 3 licencias" | pnpm chat --conversation demo-1 --lead lead_demo-1 --thread thr_demo-1
+# before quoting, sales sends an e-mail code: the sim server prints it ("[simulated inbox] …")
 pnpm approvals list     # pending human approvals
 pnpm jobs run ceo-daily-digest
 pnpm marketing status   # acquisition cycle: phase, blockers, drafts waiting for a human

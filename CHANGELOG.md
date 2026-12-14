@@ -6,10 +6,28 @@ versioning: [SemVer](https://semver.org/).
 ## [Unreleased]
 
 Preparation for a public repository. Production behaviour is unchanged when the deployment sets the new
-variables below (budgets and ad policy now come from the environment).
+variables below (budgets and ad policy now come from the environment). Also the companion change of the
+platform's contact verification and Google MX manual review (14 Dec 2026): deploy it with that platform release.
 
 ### Added
 
+- Contact verification (platform rule of 14 Dec 2026: an e-mail is always verified by a one-time code; only the
+  WhatsApp number of a WhatsApp conversation is not). `sales` gets `send_contact_code` and `verify_contact_code`
+  and asks for the customer's e-mail, sends the code and verifies what the customer typed BEFORE `create_quote`;
+  `set_contact_details` uses that same verified e-mail with `use_whatsapp_number=true`; a different typed mobile
+  continues with the e-mail only (`phone_verification_unavailable`). If the code does not arrive the agent offers to
+  correct the e-mail or resend it, within the platform's limits.
+- Tool input guardrail `contact_code_typed_by_customer`: `verify_contact_code` only submits a 6-digit code the
+  customer typed in that turn (the platform never returns the code). While a code is pending, «123 456» is joined
+  before data minimization so the model sees it.
+- Fallback customer copy (`src/agents/contact-copy.ts`, neutral Spanish with tú) filled in by the MCP wrapper when
+  an error of `email_not_verified`, `phone_not_verified`, `phone_verification_unavailable`,
+  `email_verification_unavailable`, `contact_code_*` or `google_mx_manual_review` arrives without
+  `details.customer_message`; the platform's copy always wins.
+- Simulator: `send_contact_code` / `verify_contact_code` with the conversation-bound gate (`create_quote` answers
+  `email_not_verified` until verified; `set_contact_details` / `invoice_email` only verified e-mails), codes readable
+  by tests only (`lastContactCode`), expiry, wrong-code attempts, resend limit, delivery failure, Google MX domains
+  (`SIM_GOOGLE_MX_DOMAIN`) and `simulatePayment`. `contactVerification: false` simulates an older platform.
 - Ad policy from the environment: `OT_AD_PERMANENT_CAP_USD` and `OT_AD_TRANCHE1_USD` (default 0: nothing can
   be spent) and an optional zod-validated `OT_AD_POLICY_JSON` override for the guardian thresholds and the
   end-of-cycle decision rules. `OT_AD_SPEND_CAP_USD` still only lowers the permanent cap.
@@ -19,6 +37,13 @@ variables below (budgets and ad policy now come from the environment).
 
 ### Changed
 
+- `transfer_not_available` → `google_mx_manual_review`: a domain with Google MX records gets the manual-review copy
+  («Tu dominio tiene registros de Google en el DNS; puede ser una cuenta anterior…»), no quote and a case only if
+  the customer accepts; agents never claim an active licence, another provider or a transfer. A
+  `transfer_not_available` answer from an older platform is rewritten client-side to the new code and copy. The
+  transfer wording stays only for a customer who says they are with another reseller.
+- The orchestrator still sends no `X-Correlation-Id` (now documented and pinned by a test): the platform binds a
+  verification to `agent:<agentId>:lead:<leadId>`, and sales does verify + quote, so the proof holds across turns.
 - Code defaults for model budgets (`DEFAULT_BUDGET`, `ROLE_DEFAULT_BUDGET`) and for the ad policy are
   illustrative; real limits are set with `OT_BUDGET_*` and the ad variables above.
 - `DECISIONS.maxLicencesWithoutApproval`, `NEEDS_OWNER_BEFORE_NEXT_CYCLE`; prompts, digests and drafts name a

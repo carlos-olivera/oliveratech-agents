@@ -228,6 +228,7 @@ describe('(b) quote before provisioning data', () => {
 
   it('confirm_provisioning_data before create_quote is refused client-side and the agent recovers', async () => {
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('confirm_provisioning_data', confirmArgs('ord_inventado-1'))),
@@ -255,6 +256,7 @@ describe('(b) quote before provisioning data', () => {
 
   it('an order quoted in an earlier turn is known in the next one', async () => {
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('create_quote', quoteArgs)),
@@ -273,6 +275,7 @@ describe('(b) quote before provisioning data', () => {
   it('not_found from the platform is recovered by quoting again, never escalated', async () => {
     let gone = '';
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('create_quote', quoteArgs)),
@@ -333,6 +336,7 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
 
   it('the simulator refuses confirm_provisioning_data without first/last name, like the platform', async () => {
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('create_quote', quoteArgs)),
@@ -353,6 +357,7 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
 
   it('confirm with all four keys is stored; read-back mismatch and foreign e-mail are refused', async () => {
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('create_quote', quoteArgs)),
@@ -388,6 +393,7 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
   it('issue_charge refused with workspace_admin_data_missing: ask verbatim, confirm, retry the same quote, never escalate', async () => {
     const quoteId = () => h.sim.orders.get(lastOrderId(h))!.quote_id;
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('create_quote', quoteArgs)),
@@ -791,6 +797,7 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
   it('NIT arriving as a redaction marker: one explanation, then the sin factura path to the QR', async () => {
     const quoteId = () => h.sim.orders.get(lastOrderId(h))!.quote_id;
     h = await createHarness({
+      sim: { contactVerification: false },
       scripts: {
         sales: [
           step(call('create_quote', quoteArgs)),

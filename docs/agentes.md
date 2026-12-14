@@ -7,6 +7,10 @@
 > mostly read metrics. No agent can mark payments, activate services, change prices, refund or write
 > the ledger: those tools do not exist. Prompts are in Spanish (`src/agents/prompts.ts`). `attention` also
 > holds the messaging work-queue tools, which only the worker's code calls (never offered to the model).
+> Contact verification (14 Dec 2026): `sales` verifies the customer's e-mail with a one-time code
+> (`send_contact_code` → the customer types the 6 digits → `verify_contact_code`) before `create_quote`; the
+> WhatsApp number of the conversation needs no code. A domain with Google MX records gets a manual review
+> (`google_mx_manual_review`), never a "transfer" message.
 
 Las instrucciones completas están en [`src/agents/prompts.ts`](../src/agents/prompts.ts). Las de
 `attention`, `sales` y `support` adaptan las plantillas públicas de
@@ -72,14 +76,17 @@ Modelo por defecto configurable con `OT_MODEL_<ROL>` (debe estar en la tabla de 
   cotización es `pending_balance`; (3) cobro con `issue_charge` y QR por plantilla. Si el QR falla, sigue
   `error.details` (`customer_message`, `next_step`, `retryable`): reintenta con la misma cotización solo si el
   cliente acepta y escala solo si el cliente elige hablar con una persona.
-- **Orden obligatorio:** `check_eligibility` → `create_quote` → `accept_quote_terms` → `quote_summary` →
-  `confirm_provisioning_data` → `set_billing_details` → `set_contact_details` → `issue_charge`. Un `not_found`
+- **Orden obligatorio:** `check_eligibility` → correo verificado (`send_contact_code` → el cliente escribe el
+  código → `verify_contact_code`) → `create_quote` → `accept_quote_terms` → `quote_summary` →
+  `confirm_provisioning_data` → `set_billing_details` → `set_contact_details` (el mismo correo verificado) →
+  `issue_charge`. Ver [verificación de contacto](#verificación-de-contacto). Un `not_found`
   de `confirm_provisioning_data` o `issue_charge` se recupera (revisa con `get_quote` / `get_order_status` o
   vuelve a cotizar y reintenta), nunca se escala. Ver
   [validación de argumentos](#validación-de-argumentos-y-orden-de-la-venta).
 - **Herramientas:** las de lectura de atención + `move_lead_stage`, `create_quote`, `get_quote`,
   `accept_quote_terms`, `issue_charge`, `confirm_provisioning_data`, `get_billing_details`,
-  `set_billing_details`, `accept_activation_notice`, `list_abandoned_quotes`, `create_handoff_link`. Quien
+  `set_billing_details`, `accept_activation_notice`, `set_contact_details`, `send_contact_code`,
+  `verify_contact_code`, `list_abandoned_quotes`, `create_handoff_link`. Quien
   prefiere seguir por WhatsApp puede cotizar y comprar por ahí igual que antes.
 - **Nunca:** calcula, redondea ni convierte montos; concede descuentos o excepciones; construye enlaces de
   QR; da algo por pagado sin `get_order_status`.
@@ -213,11 +220,66 @@ Errores vistos en pruebas reales por WhatsApp y cómo los evita el código (adem
   salió (si no, `next_step`). Un `send_message` de texto libre con montos se rechaza con la instrucción (sin
   pausa de aprobación) y una respuesta final con montos se re-pregunta una vez (`whatsapp_no_free_text_amounts`);
   si se repite, el código envía `quote_summary` y un texto fijo. Nunca se escala por esto.
-- **Orden por WhatsApp:** dominio + usuarios en una pregunta → `check_eligibility`, `get_prices`, `create_quote`
-  y `quote_summary` en el mismo turno con las condiciones → `accept_quote_terms` y datos del administrador →
-  `confirm_provisioning_data` y, en el mismo mensaje, factura + correo de contacto → un solo «¿es correcto?» →
-  `set_billing_details`, `set_contact_details`, `issue_charge` y `charge_qr_link`: el QR en unas 8 respuestas
-  del cliente (objetivo ≤ 12).
+- **Orden por WhatsApp:** dominio + usuarios + correo en una pregunta → `check_eligibility`, `get_prices` y una
+  sola lectura de vuelta → `send_contact_code` → con el código: `verify_contact_code`, `create_quote` y
+  `quote_summary` en el mismo turno con las condiciones → `accept_quote_terms` y datos del administrador →
+  `confirm_provisioning_data` y, en el mismo mensaje, factura + confirmación del contacto (correo verificado y
+  número de WhatsApp) → un solo «¿es correcto?» → `set_billing_details`, `set_contact_details`, `issue_charge` y
+  `charge_qr_link`: el QR en unas 10 respuestas del cliente (objetivo ≤ 14).
+
+## Verificación de contacto
+
+Regla del dueño (14 dic 2026): «Un correo siempre se verifica por OTP. Un celular que se ingresa desde la web se
+verifica por OTP. Solo el celular que se ingresa desde WhatsApp no se verifica.» La plataforma la aplica en código
+(`create_quote` responde `email_not_verified` hasta que haya un correo verificado en la conversación;
+`set_contact_details` y un `invoice_email` solo aceptan correos verificados; `issue_charge` exige contactos con
+sello de verificación). Del lado de este repo:
+
+- **Quién:** `sales` tiene `send_contact_code` y `verify_contact_code` (capacidad `contact:verify` de la
+  plataforma) y es quien verifica, cotiza y registra contactos. `attention` no pide correos.
+- **Flujo:** pide el correo (uno que el cliente ya use, nunca del dominio que compra), lo lee de vuelta, llama
+  `send_contact_code` (`channel=email`) y dice el `customer_message`; el cliente escribe los 6 dígitos;
+  `verify_contact_code` con exactamente lo que escribió; luego `create_quote`. Si no llega: corregir el correo o
+  reenviar (`send_contact_code` otra vez; el código anterior deja de servir), respetando
+  `contact_code_rate_limited`.
+- **El modelo nunca ve el código en un resultado:** la plataforma no lo devuelve. Mientras hay un código
+  pendiente (último `send_contact_code` con `code_sent` sin un `verify_contact_code` `verified` después), el
+  orquestador junta «123 456» → «123456» (el minimizador lo tomaría por un teléfono) y guarda los códigos de 6
+  dígitos que escribió el cliente en ese turno (`ctx.typedCodes`). El guardrail de entrada
+  `contact_code_typed_by_customer` rechaza un `verify_contact_code` con cualquier otro código, antes de llegar a la
+  plataforma (no gasta un intento del cliente).
+- **WhatsApp:** el número de la conversación se registra con `use_whatsapp_number=true`, sin código. Otro número
+  necesita código; hoy la plataforma responde `phone_verification_unavailable` (sin plantilla
+  `WHATSAPP_CONTACT_CODE_TEMPLATE`) y además el minimizador lo oculta al modelo (`[PHONE]`): ventas dice el texto de
+  la plataforma y sigue solo con el correo verificado.
+- **Errores y textos:** se dice `error.details.customer_message` de la plataforma; si no viene, el wrapper MCP
+  (`withFallbackCopy` en `src/mcp/normalize.ts`) completa el texto y el `next_step` de
+  `src/agents/contact-copy.ts` (español neutro, tú) para `email_not_verified`, `phone_not_verified`,
+  `phone_verification_unavailable`, `email_verification_unavailable`, `contact_code_invalid`,
+  `contact_code_expired`, `contact_code_attempts_exceeded` (con `locked`), `contact_code_rate_limited`,
+  `contact_code_not_requested`, `contact_code_send_failed` y `google_mx_manual_review`. Nunca se escala por estos
+  errores (salvo `email_verification_unavailable` si el cliente acepta a una persona).
+- **Vínculo con la conversación:** la plataforma liga cada verificación al lead y a una clave de conversación:
+  el `X-Correlation-Id` si el cliente MCP lo envía, si no `agent:<agentId>:lead:<leadId>`. Este orquestador **no**
+  envía `X-Correlation-Id` (ver `src/mcp/connection.ts`): en la plataforma ese id es un identificador de
+  conversación web que, para `attention`, se vincula al lead y habilita endpoints públicos (estado de pago,
+  reanudación web). Sin él, la clave es la identidad de `sales` + el lead: estable entre turnos, corridas y
+  reinicios, así que lo que ventas verificó en un turno lo reconocen `create_quote`, `set_contact_details` e
+  `issue_charge` en los siguientes. Consecuencia: la prueba vale para el lead (24 h en la plataforma), no solo
+  para un hilo; para WhatsApp el lead es el mismo número.
+
+## Dominio con registros de Google
+
+Si el MX del dominio apunta a Google, `check_eligibility` responde `eligible=false` con
+`google_mx_manual_review` y `create_quote` lo rechaza con ese código (antes `transfer_not_available`). El DNS no
+muestra si hay una licencia activa ni con quién, así que el agente dice el `customer_message` («Tu dominio tiene
+registros de Google en el DNS; puede ser una cuenta anterior. Una persona del equipo lo revisa contigo antes de
+activarlo. ¿Quieres que abra un caso para que te contacten?»), no cotiza, no envía código y abre un caso
+(`open_case`, o `escalate_to_human` en ventas) solo si el cliente acepta. Una respuesta de una plataforma anterior
+con `transfer_not_available` se reescribe en el cliente a `google_mx_manual_review` con el texto nuevo. Las
+renovaciones de nuestros clientes no cambian. Solo si es el cliente quien dice que tiene Google Workspace con otro
+proveedor y quiere pasarlo, se usa el texto de transferencias («Por ahora no hacemos transferencias desde el
+chat…»).
 
 ## Alarmas de uso de canales
 

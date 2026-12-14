@@ -56,6 +56,11 @@ export interface OrchestratorContext {
    * 'redacted' the first time (explain once), 'redacted_again' after that (never ask again).
    */
   billingDoc?: 'redacted' | 'redacted_again' | null;
+  /**
+   * 6-digit codes the customer typed in this turn while a contact code was pending (routing.ts typedContactCodes):
+   * the only codes verify_contact_code may submit. Optional for older RunStates.
+   */
+  typedCodes?: string[];
   /** Current quote of the conversation (stored with the conversation, see stores/conversations.ts). */
   currentQuote?: { orderId: string; quoteId: string } | null;
   /** Bodies of send_message calls of this run that passed the outgoing-message guardrail. */

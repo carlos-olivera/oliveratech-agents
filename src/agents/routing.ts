@@ -158,3 +158,43 @@ export function billingDocRedactedBefore(history: readonly AgentInputItem[]): bo
     return !!t && REDACTION_MARKER_RE.test(t) && BILLING_ASK_RE.test(lastOutbound(history, k) ?? '');
   });
 }
+
+// ------------------------------------------------------------------ contact verification code
+
+const CODE_SENT_RE = /"status"\s*:\s*"code_sent"/;
+const CODE_VERIFIED_RE = /"status"\s*:\s*"verified"/;
+
+/**
+ * A contact code is pending in this conversation: the last send_contact_code that sent a code has no
+ * verify_contact_code with status verified after it. Only then is a 6-digit number in the customer's message
+ * treated as the code (kept for the model and allowed in verify_contact_code).
+ */
+export function contactCodePending(history: readonly AgentInputItem[]): boolean {
+  for (let k = history.length - 1; k >= 0; k--) {
+    const i = history[k] as LooseItem;
+    if (i.type !== 'function_call_result') continue;
+    const text = toolOutputText(i.output);
+    if (i.name === 'verify_contact_code' && CODE_VERIFIED_RE.test(text)) return false;
+    if (i.name === 'send_contact_code' && CODE_SENT_RE.test(text)) return true;
+  }
+  return false;
+}
+
+/** «123 456», «123-456» or «123456» standing alone (not part of a longer number). */
+const SPLIT_CODE_RE = /(?<![\d+]|\d[ .-])(\d{3})[ .-]?(\d{3})(?!\d|[ .-]\d)/g;
+
+/**
+ * The 6-digit codes a customer typed («123 456» → `123456`). Codes the model may submit with verify_contact_code:
+ * it relays what the customer wrote, never a code of its own.
+ */
+export function typedContactCodes(text: string): string[] {
+  return [...new Set([...text.matchAll(SPLIT_CODE_RE)].map((m) => `${m[1]}${m[2]}`))];
+}
+
+/**
+ * «123 456» → «123456» in the customer's message while a code is pending, so the data minimizer (which takes a
+ * 3+3 digit group for a phone number) does not hide the code from the model.
+ */
+export function joinTypedCodes(text: string): string {
+  return text.replace(SPLIT_CODE_RE, '$1$2');
+}

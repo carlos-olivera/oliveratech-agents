@@ -393,3 +393,28 @@ export const attentionLinkBeforeQualifying: ToolInputGuardrailDefinition = defin
     });
   },
 });
+
+/**
+ * verify_contact_code submits only a code the CUSTOMER typed in this turn (ctx.typedCodes, set by code while a
+ * contact code is pending). The platform never returns the code, so any other value is a code the model made up:
+ * refused before it reaches the platform (where it would burn one of the customer's attempts).
+ */
+export const CODE_FROM_CUSTOMER_MESSAGE =
+  'Rechazado por el sistema: ese código no es uno que el cliente haya escrito en este mensaje. Tú nunca ves el ' +
+  'código: no lo inventes, no lo completes ni lo repitas. Pide al cliente que escriba aquí los 6 dígitos que le ' +
+  'llegaron por correo y llama verify_contact_code con exactamente lo que escriba. No escales por esto.';
+
+export const codeTypedByCustomer: ToolInputGuardrailDefinition = defineToolInputGuardrail({
+  name: 'contact_code_typed_by_customer',
+  run: async ({ toolCall, context }) => {
+    if (toolCall.name !== 'verify_contact_code') return ToolGuardrailFunctionOutputFactory.allow();
+    const c = context.context as Partial<OrchestratorContext> | undefined;
+    const raw = parseArgs(toolCall.arguments).code;
+    const code = typeof raw === 'string' || typeof raw === 'number' ? String(raw).replace(/\D/g, '') : '';
+    return code.length === 6 && (c?.typedCodes ?? []).includes(code)
+      ? ToolGuardrailFunctionOutputFactory.allow()
+      : ToolGuardrailFunctionOutputFactory.rejectContent(CODE_FROM_CUSTOMER_MESSAGE, {
+          reason: 'contact_code_not_typed_by_customer',
+        });
+  },
+});
