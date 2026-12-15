@@ -1,7 +1,7 @@
 /**
  * Pending approvals (human in the loop).
  *
- *   pnpm approvals list
+ *   pnpm approvals list [--all] [--json]
  *   pnpm approvals show <id>
  *   pnpm approvals approve <id> --by <name> [--call <callId>]
  *   pnpm approvals reject  <id> --by <name> [--note "motivo"]
@@ -19,6 +19,7 @@ const { values, positionals } = parseArgs({
     note: { type: 'string' },
     call: { type: 'string', multiple: true },
     all: { type: 'boolean', default: false },
+    json: { type: 'boolean', default: false },
   },
 });
 const [cmd, id] = positionals;
@@ -27,11 +28,24 @@ const store = new FileApprovalStore(join(config.dataDir, 'approvals'));
 
 if (cmd === 'list') {
   const items = await store.list(values.all ? undefined : 'pending');
-  if (items.length === 0) console.log('No pending approvals.');
-  for (const p of items) {
-    console.log(`${p.id}  ${p.status}  ${p.createdAt}  ${p.kind}:${p.conversationId}`);
-    for (const c of p.calls)
-      console.log(`   - ${c.agent} → ${c.tool} [${c.reasons.join(', ')}] call=${c.callId}`);
+  if (values.json) {
+    // Only expose the fields shown in the list, even as stored records gain new fields.
+    const summaries = items.map(({ id, status, createdAt, kind, conversationId, calls }) => ({
+      id,
+      status,
+      createdAt,
+      kind,
+      conversationId,
+      calls: calls.map(({ agent, tool, reasons, callId }) => ({ agent, tool, reasons, callId })),
+    }));
+    console.log(JSON.stringify(summaries, null, 2));
+  } else {
+    if (items.length === 0) console.log('No pending approvals.');
+    for (const p of items) {
+      console.log(`${p.id}  ${p.status}  ${p.createdAt}  ${p.kind}:${p.conversationId}`);
+      for (const c of p.calls)
+        console.log(`   - ${c.agent} → ${c.tool} [${c.reasons.join(', ')}] call=${c.callId}`);
+    }
   }
 } else if (cmd === 'show' && id) {
   const p = await store.get(id);
@@ -68,6 +82,6 @@ if (cmd === 'list') {
   }
 } else {
   fail(
-    'Usage: pnpm approvals list [--all] | show <id> | approve <id> --by <name> [--call <callId>] | reject <id> --by <name> [--note "..."]',
+    'Usage: pnpm approvals list [--all] [--json] | show <id> | approve <id> --by <name> [--call <callId>] | reject <id> --by <name> [--note "..."]',
   );
 }

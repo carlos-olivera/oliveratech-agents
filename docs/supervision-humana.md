@@ -59,6 +59,10 @@ stateDiagram-v2
    pnpm approvals reject  apr_20261205_ab12cd34 --by <nombre> --note "no escribir sin opt-in"
    ```
 
+   Para leer la lista desde un script, usa `pnpm --silent approvals list --json`. Recibirás un arreglo
+   con los mismos campos que ves en la lista, sin el estado de la ejecución ni los argumentos de las
+   herramientas. Si no hay pendientes, recibirás `[]`. Añade `--all` para incluir las decisiones anteriores.
+
 4. El orquestador reconstruye el grafo de agentes, carga el estado con `RunState.fromString`, aplica
    `approve` o `reject` y **reanuda** la ejecución. Si la reanudación pide otra aprobación, se crea un
    nuevo pendiente.
