@@ -235,6 +235,14 @@ const ALL_TOOLS = [...new Set(Object.values(ROLE_TOOLS).flat())].sort();
 const loose = z.object({}).passthrough();
 const SHAPES: Record<string, z.ZodRawShape> = {
   get_lead: { lead_id: z.string() },
+  schedule_follow_up: {
+    lead_id: z
+      .string()
+      .max(80)
+      .regex(/^lead_[A-Za-z0-9-]+$/),
+    due_at: z.iso.datetime({ offset: true }).max(40),
+    reason: z.string().min(1).max(300),
+  },
   upsert_lead: { lead_id: z.string().optional(), channel: z.string(), display_name: z.string().optional() },
   log_interaction: {
     lead_id: z.string(),
@@ -630,7 +638,7 @@ export class SimulatedPlatform {
     const conv = () => this.conversationKey(role, str('lead_id'), cid);
     if (
       this.opts.strictLeads &&
-      ['get_lead', 'upsert_lead', 'log_interaction', 'create_quote'].includes(tool) &&
+      ['get_lead', 'upsert_lead', 'log_interaction', 'create_quote', 'schedule_follow_up'].includes(tool) &&
       str('lead_id') &&
       !this.leads.has(str('lead_id'))
     )
@@ -644,6 +652,8 @@ export class SimulatedPlatform {
           consents: { marketing: false, transactional: true },
           orders: [],
         };
+      case 'schedule_follow_up':
+        return { follow_up_id: this.id('fu'), due_at: new Date(str('due_at')).toISOString() };
       case 'upsert_lead': {
         const lead = str('lead_id') || this.id('lead');
         this.leads.add(lead);
@@ -1012,32 +1022,34 @@ export class SimulatedPlatform {
     );
     for (const name of names) {
       const shape = SHAPES[name];
-      server.registerTool(
-        name,
-        { description: `[simulado] ${name}`, inputSchema: shape ? z.object(shape).passthrough() : loose },
-        async (args: unknown) => {
-          const a = (args ?? {}) as Record<string, unknown>;
-          this.calls.push({ role, tool: name, args: a });
-          let result:
-            | { ok: true; data: unknown }
-            | { ok: false; error: { code: string; message: string; details?: Record<string, unknown> } };
-          try {
-            result = { ok: true, data: this.handle(role, name, a, cid) };
-          } catch (e) {
-            const code = e instanceof SimToolError ? e.code : 'not_found';
-            const details = e instanceof SimToolError ? e.details : undefined;
-            result = {
-              ok: false,
-              error: { code, message: (e as Error).message, ...(details ? { details } : {}) },
-            };
-          }
-          return {
-            content: [{ type: 'text' as const, text: JSON.stringify(result) }],
-            structuredContent: result as unknown as Record<string, unknown>,
-            isError: !result.ok,
+      const inputSchema =
+        name === 'schedule_follow_up'
+          ? z.strictObject(shape!)
+          : shape
+            ? z.object(shape).passthrough()
+            : loose;
+      server.registerTool(name, { description: `[simulado] ${name}`, inputSchema }, async (args: unknown) => {
+        const a = (args ?? {}) as Record<string, unknown>;
+        this.calls.push({ role, tool: name, args: a });
+        let result:
+          | { ok: true; data: unknown }
+          | { ok: false; error: { code: string; message: string; details?: Record<string, unknown> } };
+        try {
+          result = { ok: true, data: this.handle(role, name, a, cid) };
+        } catch (e) {
+          const code = e instanceof SimToolError ? e.code : 'not_found';
+          const details = e instanceof SimToolError ? e.details : undefined;
+          result = {
+            ok: false,
+            error: { code, message: (e as Error).message, ...(details ? { details } : {}) },
           };
-        },
-      );
+        }
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+          structuredContent: result as unknown as Record<string, unknown>,
+          isError: !result.ok,
+        };
+      });
     }
     return server;
   }
