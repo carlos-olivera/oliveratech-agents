@@ -18,6 +18,7 @@ import {
   PHONE_VERIFICATION_UNAVAILABLE_ES,
 } from '../agents/contact-copy.js';
 import { LLM_ROLES, ROLE_TOOLS, type LlmRole } from '../config/roles.js';
+import { redactText } from '../observability/redact.js';
 
 /**
  * SIMULATED oliveratech-platform MCP server, for local runs and tests. It speaks the same protocol
@@ -243,6 +244,28 @@ const SHAPES: Record<string, z.ZodRawShape> = {
     due_at: z.iso.datetime({ offset: true }).max(40),
     reason: z.string().min(1).max(300),
   },
+  report_unanswered_question: {
+    question: z.string().min(1).max(300),
+    intent: z
+      .enum([
+        'pricing',
+        'purchase',
+        'renewal',
+        'transfer',
+        'activation',
+        'billing_payment',
+        'support_howto',
+        'terms_policy',
+        'complaint',
+        'other',
+      ])
+      .optional(),
+    locale: z
+      .string()
+      .regex(/^[a-z]{2}(-[A-Z]{2})?$/)
+      .optional(),
+    channel: z.enum(['whatsapp', 'web_chat', 'web_voice', 'email', 'phone', 'other']).optional(),
+  },
   upsert_lead: { lead_id: z.string().optional(), channel: z.string(), display_name: z.string().optional() },
   log_interaction: {
     lead_id: z.string(),
@@ -366,6 +389,13 @@ function copyError(
 export class SimulatedPlatform {
   readonly calls: SimCall[] = [];
   readonly outbox: Array<{ message_id: string; band: string; kind: string; role: LlmRole }> = [];
+  readonly unansweredQuestions: Array<{
+    question_id: string;
+    question: string;
+    intent?: string;
+    locale?: string;
+    channel?: string;
+  }> = [];
   readonly boardTasks: Array<{ task_id: string; reason: string; role: LlmRole }> = [];
   readonly orders = new Map<string, SimOrder>([
     [
@@ -879,6 +909,18 @@ export class SimulatedPlatform {
         return { days: a.days ?? 7, leads: 12, quotes: 5, paid: 2, active: 2, simulated: true };
       case 'get_conversation_stats':
         return { days: a.days ?? 7, total: 20, resolved: 15, escalated: 3, simulated: true };
+      case 'report_unanswered_question': {
+        const question_id = this.id('uq');
+        const question = redactText(str('question'));
+        this.unansweredQuestions.push({
+          question_id,
+          question,
+          ...(a.intent ? { intent: str('intent') } : {}),
+          ...(a.locale ? { locale: str('locale') } : {}),
+          ...(a.channel ? { channel: str('channel') } : {}),
+        });
+        return { question_id, occurrences: 1, stored_text: question, redacted: question !== a.question };
+      }
       case 'list_unanswered_questions':
         return {
           count: 1,
@@ -1022,15 +1064,14 @@ export class SimulatedPlatform {
     );
     for (const name of names) {
       const shape = SHAPES[name];
-      const inputSchema =
-        name === 'schedule_follow_up'
-          ? z.strictObject(shape!)
-          : shape
-            ? z.object(shape).passthrough()
-            : loose;
+      const strict = name === 'schedule_follow_up' || name === 'report_unanswered_question';
+      const inputSchema = shape ? (strict ? z.strictObject(shape) : z.object(shape).passthrough()) : loose;
       server.registerTool(name, { description: `[simulado] ${name}`, inputSchema }, async (args: unknown) => {
         const a = (args ?? {}) as Record<string, unknown>;
-        this.calls.push({ role, tool: name, args: a });
+        // The public call history must be as safe as the stored question.
+        const recorded =
+          name === 'report_unanswered_question' ? { ...a, question: redactText(String(a.question)) } : a;
+        this.calls.push({ role, tool: name, args: recorded });
         let result:
           | { ok: true; data: unknown }
           | { ok: false; error: { code: string; message: string; details?: Record<string, unknown> } };

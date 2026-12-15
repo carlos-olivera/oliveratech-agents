@@ -25,4 +25,46 @@ describe('simulated customer tools', () => {
     await expect(call(tool, { ...input, extra: true })).rejects.toThrow();
     await expect(call(tool, { lead_id: input.lead_id, due_at: input.due_at })).rejects.toThrow();
   });
+
+  it('records unanswered questions without keeping contact data in either history', async () => {
+    h = await createHarness({});
+    const tool = 'report_unanswered_question';
+    const meta = { intent: 'renewal', locale: 'es-BO', channel: 'whatsapp' };
+    const question = '¿Renuevo por correo en demo@example.org o al +591 71234567?';
+    const result = await call(tool, { question, ...meta });
+    const stored = '¿Renuevo por correo en [EMAIL] o al [PHONE]?';
+    expect(result).toEqual({
+      question_id: expect.any(String),
+      occurrences: 1,
+      stored_text: stored,
+      redacted: true,
+    });
+    expect(h.sim.unansweredQuestions).toEqual([
+      { question_id: result.question_id, question: stored, ...meta },
+    ]);
+    expect(JSON.stringify([h.sim.calls, h.sim.unansweredQuestions])).not.toMatch(/demo@example|71234567/);
+    await expect(call(tool, { question: '¿Puedo renovar?' })).resolves.toMatchObject({
+      redacted: false,
+      stored_text: '¿Puedo renovar?',
+    });
+    expect(h.sim.unansweredQuestions).toHaveLength(2);
+  });
+
+  it('rejects unknown or missing question fields before recording anything', async () => {
+    h = await createHarness({});
+    const tool = 'report_unanswered_question';
+    const input = { question: '¿Cuánto cuesta?' };
+    for (const args of [
+      {},
+      { ...input, email: 'demo@example.org' },
+      { question: 'X'.repeat(301) },
+      { ...input, locale: 'es_BO' },
+      { ...input, intent: 'unknown' },
+      { ...input, channel: 'unknown' },
+    ]) {
+      await expect(call(tool, args)).rejects.toThrow();
+    }
+    expect(h.sim.unansweredQuestions).toEqual([]);
+    expect(h.sim.toolOrder()).not.toContain(tool);
+  });
 });
