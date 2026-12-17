@@ -76,6 +76,21 @@ describe('sales prompt (WhatsApp purchase flow aligned with the web agent)', () 
     expect(charge).toBeGreaterThan(sales.indexOf(BILLING));
   });
 
+  it('step 9b: the discount question waits for the answer; a no is decline_discount_code; never the QR in the contact turn', () => {
+    const step = sales.slice(sales.indexOf('9b. CÓDIGO DE DESCUENTO'), sales.indexOf('10. COBRO'));
+    expect(step).toContain('«¿Tienes un código de descuento?» y ESPERA la respuesta');
+    expect(step).toContain('Nunca llames\n   issue_charge en el mismo turno en que registraste el contacto');
+    expect(step).toContain('decline_discount_code (quote_id) y sigue con el paso 10');
+    expect(step).toContain('apply_discount_code (quote_id, code = exactamente lo que escribió)');
+    expect(step).toContain('discount_step_required');
+    expect(step).toContain('error.details.customer_message palabra\n   por palabra');
+    // The order line and the WhatsApp pacing no longer chain the contact and the QR.
+    expect(sales).toContain('código de descuento (paso 9b: la pregunta, esperar');
+    expect(sales).not.toContain('set_contact_details e issue_charge');
+    expect(sales).toContain('Nunca issue_charge en el turno en que registraste el contacto');
+    expect(sales.indexOf('9b. CÓDIGO DE DESCUENTO')).toBeLessThan(sales.indexOf('10. COBRO'));
+  });
+
   it('keeps the shared rule blocks and the web link step', () => {
     for (const block of ['CONTINUAR EN LA WEB', 'REGLAS COMUNES', 'MENSAJES (send_message)', 'CIERRE'])
       expect(sales).toContain(block);

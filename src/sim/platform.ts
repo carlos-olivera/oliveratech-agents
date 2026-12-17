@@ -17,6 +17,7 @@ import {
   GOOGLE_MX_MANUAL_REVIEW_ES,
   PHONE_VERIFICATION_UNAVAILABLE_ES,
 } from '../agents/contact-copy.js';
+import { DISCOUNT_CODE_QUESTION } from '../approvals/policy.js';
 import { LLM_ROLES, ROLE_TOOLS, type LlmRole } from '../config/roles.js';
 
 /**
@@ -55,6 +56,14 @@ export interface SimOptions {
    * set_billing_details invoice_email take only verified e-mails. false = a platform before that release.
    */
   contactVerification?: boolean;
+  /**
+   * Discount-question gate (platform, 17 Dec 2026), default true: issue_charge refuses the first QR of a quote with
+   * discount_step_required until apply_discount_code, remove_discount_code or decline_discount_code settled the
+   * question. false = a platform before that release.
+   */
+  discountStep?: boolean;
+  /** Fake one-time discount codes apply_discount_code accepts (default none: every code is discount_code_invalid). */
+  discountCodes?: readonly string[];
   /** Domains whose MX points to Google (check_eligibility / create_quote → google_mx_manual_review). */
   googleMxDomains?: readonly string[];
   /**
@@ -199,7 +208,25 @@ interface SimOrder {
   phoneSource?: 'whatsapp' | null;
   /** Licences quoted (create_quote quantity). */
   quantity?: number;
+  /** Discount question of the quote: unset = pending; applied / declined = settled (issue_charge may run). */
+  discountStep?: 'applied' | 'declined';
 }
+
+/** Like the platform's discountStepNextStep: the discount question first while it is pending, else the QR. */
+function discountNextStep(o: SimOrder): string {
+  if (o.discountStep) return `Call issue_charge with quote_id ${o.quote_id}.`;
+  return (
+    `Before the QR, in a NEW message ask the customer word for word: "${DISCOUNT_CODE_QUESTION}" and WAIT for the ` +
+    `answer (never call issue_charge in the same turn). If the customer gives a code: apply_discount_code (quote_id ` +
+    `${o.quote_id}, code exactly as given), then issue_charge. If the customer says no or wants to continue without ` +
+    `a code: decline_discount_code (quote_id ${o.quote_id}), then issue_charge with the same quote_id.`
+  );
+}
+
+/** Same copy as the platform's DISCOUNT_INVALID_ES (unknown, malformed and disabled codes). */
+const SIM_DISCOUNT_INVALID_ES =
+  'Ese código no es válido. Revisa que esté bien escrito; si no tienes otro, seguimos con el total de tu cotización.';
+const normalizeCode = (c: string) => c.replace(/[\s-]/g, '').toUpperCase();
 
 /** Transactional templates the platform renders itself (the text, amounts included, is written by code). */
 const TEMPLATES = ['quote_summary', 'charge_qr_link', 'purchase_details'] as const;
@@ -261,6 +288,9 @@ const SHAPES: Record<string, z.ZodRawShape> = {
   },
   get_quote: { quote_id: z.string() },
   issue_charge: { quote_id: z.string() },
+  apply_discount_code: { quote_id: z.string(), code: z.string() },
+  remove_discount_code: { quote_id: z.string() },
+  decline_discount_code: { quote_id: z.string() },
   get_order_status: { order_id: z.string(), poll_provider: z.boolean().optional() },
   get_order: { order_id: z.string() },
   get_billing_details: { order_id: z.string() },
@@ -403,6 +433,8 @@ export class SimulatedPlatform {
   private readonly contactCodes: SimContactCode[] = [];
   /** Verified e-mails per conversation key (lowercase). */
   private readonly verifiedEmails = new Map<string, Set<string>>();
+  /** Discount code applied per order (normalized), so one code serves one order only. */
+  private readonly usedDiscountCodes = new Map<string, string>();
   /** send_contact_code fails like a provider outage while true (tests). */
   codeDeliveryFails = false;
   /** X-Correlation-Id headers received, per role (tests assert what the client sends). */
@@ -773,6 +805,24 @@ export class SimulatedPlatform {
         const o = [...this.orders.values()].find((x) => x.quote_id === str('quote_id'));
         if (!o) throw new SimToolError('not_found', 'Quote not found');
         if (!o.admin) throw adminDataMissing(ADMIN_FIELDS.map(([k]) => k));
+        // Like the platform: the last pre-QR check, only for the first QR of the quote; nothing is charged.
+        if (this.opts.discountStep !== false && o.state !== 'charge_issued' && !o.discountStep)
+          throw new SimToolError(
+            'discount_step_required',
+            'The discount-code question was not settled for this quote; QR not issued (nothing was charged)',
+            {
+              charged: false,
+              discount_step: 'pending',
+              customer_message: DISCOUNT_CODE_QUESTION,
+              next_step:
+                'Say customer_message word for word as its own message and WAIT for the answer (do not call ' +
+                'issue_charge in this turn). If the customer says no or wants to continue without a code: ' +
+                `decline_discount_code (quote_id ${o.quote_id}), then issue_charge with the same quote_id. If the ` +
+                `customer gives a code: apply_discount_code (quote_id ${o.quote_id}, code exactly as given), then ` +
+                'issue_charge with the same quote_id. Never suggest a code. Do not open a case or escalate because ' +
+                'of this.',
+            },
+          );
         o.state = 'charge_issued';
         return {
           status: 'charge_issued',
@@ -821,8 +871,19 @@ export class SimulatedPlatform {
             : { invoice: true, documentNumber: str('document_number'), legalName: str('legal_name') };
         return { ok: true, order_id: str('order_id'), sin_factura: sinFactura };
       }
-      case 'accept_activation_notice':
-        return { ok: true, order_id: str('order_id'), accepted: a.accepted === true };
+      case 'accept_activation_notice': {
+        const o = this.orders.get(str('order_id'));
+        return {
+          ok: true,
+          order_id: str('order_id'),
+          accepted: a.accepted === true,
+          ...(o ? { discount_step: o.discountStep ?? 'pending', next_step: discountNextStep(o) } : {}),
+        };
+      }
+      case 'apply_discount_code':
+      case 'remove_discount_code':
+      case 'decline_discount_code':
+        return this.discountCode(tool, str('quote_id'), str('code'));
       case 'set_contact_details': {
         if (!str('contact_email')) throw new SimToolError('datos_contacto_faltantes');
         const o = this.orders.get(str('order_id'));
@@ -841,6 +902,7 @@ export class SimulatedPlatform {
         return {
           status: 'saved',
           contact: { email_masked: maskEmail(str('contact_email')), phone_source: phoneSource },
+          ...(o ? { discount_step: o.discountStep ?? 'pending', next_step: discountNextStep(o) } : {}),
         };
       }
       case 'send_contact_code':
@@ -945,6 +1007,59 @@ export class SimulatedPlatform {
       default:
         return { ok: true, simulated: true };
     }
+  }
+
+  /**
+   * Discount codes (fake, no amounts change): apply accepts only SimOptions.discountCodes, each once; apply, remove
+   * and decline settle the discount question of the quote, like the platform. Codes apply before the QR only.
+   */
+  private discountCode(tool: string, quoteId: string, code: string): Record<string, unknown> {
+    const o = [...this.orders.values()].find((x) => x.quote_id === quoteId);
+    if (!o) throw new SimToolError('not_found', 'Quote not found');
+    const base = { quote_id: o.quote_id, order_id: o.order_id };
+    const issued = o.state !== 'quoted';
+    if (tool === 'decline_discount_code') {
+      if (o.discountStep === 'applied' || issued)
+        return {
+          declined: false,
+          ...base,
+          discount_step: o.discountStep ?? 'declined',
+          next_step: discountNextStep(o),
+        };
+      o.discountStep = 'declined';
+      return {
+        declined: true,
+        ...base,
+        discount_step: 'declined',
+        next_step: `Call issue_charge with the same quote_id (${o.quote_id}) now. Do not ask about a code again.`,
+      };
+    }
+    if (issued) throw new SimToolError('discount_code_charge_already_issued');
+    if (tool === 'remove_discount_code') {
+      const removed = o.discountStep === 'applied';
+      if (removed) this.usedDiscountCodes.delete(o.order_id);
+      o.discountStep = 'declined';
+      return { removed, ...base, discount_step: 'declined', next_step: discountNextStep(o) };
+    }
+    const wanted = normalizeCode(code);
+    const known = (this.opts.discountCodes ?? []).some((c) => normalizeCode(c) === wanted);
+    const usedElsewhere = [...this.usedDiscountCodes].some(([ord, c]) => ord !== o.order_id && c === wanted);
+    if (!wanted || !known || usedElsewhere)
+      throw new SimToolError('discount_code_invalid', 'Discount code not valid', {
+        customer_message: SIM_DISCOUNT_INVALID_ES,
+        next_step:
+          'Say customer_message word for word. If the customer types the code again, call apply_discount_code ' +
+          'again; if they have no other code or want to continue without one, call decline_discount_code (same ' +
+          'quote_id) and then issue_charge. Never suggest, guess or invent a code. Never open a case or escalate.',
+      });
+    this.usedDiscountCodes.set(o.order_id, wanted);
+    o.discountStep = 'applied';
+    return {
+      applied: true,
+      ...base,
+      discount_step: 'applied',
+      next_step: 'Send the updated quote_summary, then call issue_charge with the same quote_id.',
+    };
   }
 
   /**

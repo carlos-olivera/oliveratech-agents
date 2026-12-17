@@ -40,6 +40,16 @@ platform's contact verification and Google MX manual review (14 Dec 2026): deplo
   the customer typed, and on `applied=true` resends the `quote_summary` template (no amounts in free text) and goes on
   to the QR; `discount_code_*` errors are relayed with the platform's `customer_message`. Never suggests or invents a
   code and never escalates for this.
+- Discount question gate (platform, 17 Dec 2026; deploy with that platform release): `sales` gets
+  `decline_discount_code` (no human approval per call). A local WhatsApp end-to-end run showed the agent calling
+  `issue_charge` right after `set_contact_details` in the same turn, skipping step 9b. Now the platform refuses the
+  first QR of a quote with `discount_step_required` (nothing charged) until `apply_discount_code`,
+  `remove_discount_code` or `decline_discount_code` settled the question. The error reaches the model as a normal
+  tool error (no escalation, no code fallback). The agent says `details.customer_message` («¿Tienes un código de
+  descuento?») word for word, waits for the answer and follows `details.next_step`.
+- Simulator: the same gate (`discountStep: false` simulates an older platform), `apply_discount_code` /
+  `remove_discount_code` / `decline_discount_code` settling it (fake one-time codes from `discountCodes`, none by
+  default), and `discount_step` + `next_step` in the `set_contact_details` / `accept_activation_notice` results.
 
 ### Changed
 
@@ -51,6 +61,15 @@ platform's contact verification and Google MX manual review (14 Dec 2026): deplo
   answered with `get_policy` / `search_knowledge`. No filter change was needed: the message passes the output
   guardrails, the `send_message` input check and the approval policy (worker reply and agent `send_message`), and its
   links are not handoff links (tests in `test/terms-links.test.ts`; the WhatsApp end-to-end flow now uses it).
+- Sales step 9b (discount question gate, 17 Dec 2026): the agent asks «¿Tienes un código de descuento?» as its
+  own message after recording the contact and waits; it never calls `issue_charge` in the turn in which it recorded
+  the contact. A «no» (or continuing without a code) is `decline_discount_code`, then `issue_charge`. A failed code
+  with no other code to try is also `decline_discount_code`; after `discount_code_rate_limited` / `_no_saving` the
+  agent goes straight to the QR. The order line and the «RITMO EN WHATSAPP» pacing no longer chain
+  `set_contact_details` and `issue_charge` after the same yes. The WhatsApp end-to-end test now has the question and
+  the decline before the QR (11 customer turns). A new case covers `issue_charge` refused with
+  `discount_step_required`. No filter change was needed: the existing approval allowance for the fixed question
+  covers the reply.
 - Approval policy: before `COMMITMENT_RE` runs on a `send_message` body, the exact fixed question
   `DISCOUNT_CODE_QUESTION` («¿Tienes un código de descuento?», as its own sentence; case, `¿` / `?` and the accent on
   «código» optional) is removed, so step 9b reaches the customer instead of being held as

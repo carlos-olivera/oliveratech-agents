@@ -393,7 +393,8 @@ describe('(b) workspace administrator data (domain, e-mail, first and last name)
   it('issue_charge refused with workspace_admin_data_missing: ask verbatim, confirm, retry the same quote, never escalate', async () => {
     const quoteId = () => h.sim.orders.get(lastOrderId(h))!.quote_id;
     h = await createHarness({
-      sim: { contactVerification: false },
+      // The discount question (step 9b) is covered in wa-sales-flow; here the platform before that gate.
+      sim: { contactVerification: false, discountStep: false },
       scripts: {
         sales: [
           step(call('create_quote', quoteArgs)),
@@ -797,7 +798,8 @@ describe('(e) T3: sales does not stall (NIT, "en revisión")', () => {
   it('NIT arriving as a redaction marker: one explanation, then the sin factura path to the QR', async () => {
     const quoteId = () => h.sim.orders.get(lastOrderId(h))!.quote_id;
     h = await createHarness({
-      sim: { contactVerification: false },
+      // The discount question (step 9b) is covered in wa-sales-flow; here the platform before that gate.
+      sim: { contactVerification: false, discountStep: false },
       scripts: {
         sales: [
           step(call('create_quote', quoteArgs)),
