@@ -43,6 +43,14 @@ platform's contact verification and Google MX manual review (14 Dec 2026): deplo
 
 ### Changed
 
+- Sales step 6 (terms, owner request of 17 Dec 2026): instead of summarizing each policy of `policies_to_disclose`,
+  the agent writes the fixed message `TERMS_LINKS_MESSAGE_ES` (`src/agents/terms-copy.ts`) word for word, in the same
+  reply as the quote-summary notice: the links to Olivera Tech's service conditions and to the Google Workspace
+  terms, and «¿Aceptas nuestras condiciones del servicio para continuar?». Only after an explicit yes it calls
+  `accept_quote_terms` echoing `policies_to_disclose` exactly, as before; questions about the terms are still
+  answered with `get_policy` / `search_knowledge`. No filter change was needed: the message passes the output
+  guardrails, the `send_message` input check and the approval policy (worker reply and agent `send_message`), and its
+  links are not handoff links (tests in `test/terms-links.test.ts`; the WhatsApp end-to-end flow now uses it).
 - Approval policy: before `COMMITMENT_RE` runs on a `send_message` body, the exact fixed question
   `DISCOUNT_CODE_QUESTION` («¿Tienes un código de descuento?», as its own sentence; case, `¿` / `?` and the accent on
   «código» optional) is removed, so step 9b reaches the customer instead of being held as

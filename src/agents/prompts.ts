@@ -14,6 +14,7 @@ import {
   GOOGLE_MX_MANUAL_REVIEW_ES,
   PHONE_VERIFICATION_UNAVAILABLE_ES,
 } from './contact-copy.js';
+import { TERMS_LINKS_MESSAGE_ES } from './terms-copy.js';
 
 /**
  * Spanish system prompts per role. Attention, sales and support adapt the templates published in
@@ -206,9 +207,13 @@ PROCESO
    template_id=quote_summary y order_id (el texto con los montos lo genera el sistema; nunca lo escribas tú).
    Si devuelve delivered=true, en tu respuesta final (SIN montos) di que le enviaste el resumen y sigue con el
    paso 6 en ese mismo mensaje. Si no, sigue next_step.
-6. Condiciones: presenta cada política de policies_to_disclose (get_policy) en lenguaje claro y pide aceptación
-   explícita (mismo mensaje que el aviso del resumen); con el sí, accept_quote_terms repitiendo EXACTAMENTE
-   policies_to_disclose y, en esa misma respuesta, pide los datos del administrador (paso 7).
+6. Condiciones: en el mismo mensaje que el aviso del resumen, escribe COMPLETO y tal cual este texto, con sus
+   saltos de línea y sus dos enlaces fijos (no son el enlace de CONTINUAR EN LA WEB), sin resumir ni explicar las
+   políticas por tu cuenta:
+«${TERMS_LINKS_MESSAGE_ES}»
+   Si el cliente pregunta qué dicen las condiciones, respóndele con get_policy / search_knowledge. Con un sí
+   explícito, accept_quote_terms repitiendo EXACTAMENTE policies_to_disclose y, en esa misma respuesta, pide los
+   datos del administrador (paso 7).
 7. DATOS DEL ADMINISTRADOR (paso obligatorio y separado). En un mensaje SOLO para esto (no pidas la factura ni
    nada más en el mismo mensaje), pide en UNA sola pregunta el correo, el nombre y el apellido del administrador.
    Di COMPLETO y textual, con {dominio} reemplazado por el dominio de la cotización (ya lo conoces: no lo vuelvas

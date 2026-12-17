@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { acceptsWebLink, decideWaRoute, declinesWebLink } from '../src/agents/routing.js';
 import { EMAIL_CODE_SENT_ES } from '../src/agents/contact-copy.js';
 import { PROMPTS } from '../src/agents/prompts.js';
+import { TERMS_LINKS_MESSAGE_ES } from '../src/agents/terms-copy.js';
 import { GUARDRAIL, QUOTE_TEMPLATE_ORDER_MESSAGE, SEND_AMOUNTS_MESSAGE } from '../src/guardrails/index.js';
 import { withConversationIds } from '../src/mcp/connection.js';
 import { createLogger } from '../src/observability/logger.js';
@@ -18,6 +19,7 @@ import { call, offeredTools, say, step } from './support/scripted-model.js';
 const inputText = (req: ModelRequest) => JSON.stringify(req.input);
 const URL = 'https://www.oliveratech.com/?h=sim-handoff-1';
 const LEAD = 'lead_wa-1';
+const TERMS_REPLY = `Listo, tu correo quedó confirmado. Te envié el resumen de tu cotización.\n\n${TERMS_LINKS_MESSAGE_ES}`;
 const lastOrder = (h: Harness) => [...h.sim.orders.values()].at(-1)!;
 const QUOTE = {
   lead_id: LEAD,
@@ -568,12 +570,8 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
           () => [call('verify_contact_code', { lead_id: LEAD, code: h.sim.lastContactCode(EMAIL)! })],
           step(call('create_quote', QUOTE)),
           () => [quoteSummary(h, T)],
-          step(call('get_policy', { policy_key: 'quote-validity' })),
-          step(
-            say(
-              'Listo, tu correo quedó confirmado. Te envié el resumen de tu cotización. La cotización vence en 24 horas. ¿Aceptas las condiciones?',
-            ),
-          ),
+          // the terms step: the fixed links message, no policy summary (owner request, 17 Dec 2026)
+          step(say(TERMS_REPLY)),
           // acceptance → admin data question
           () => [call('accept_quote_terms', { order_id: order().order_id, quote_id: order().quote_id })],
           step(
@@ -687,6 +685,8 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
     expect(delivered[0]).toContain(h.sim.handoffs[0]!.url);
     expect(delivered).toContain(EMAIL_CODE_SENT_ES);
     expect(delivered).toContainEqual(expect.stringMatching(/^Resumen de tu cotización: 10 usuario\(s\)/));
+    // The terms step reached the customer word for word (links included), not held by any filter.
+    expect(delivered).toContain(TERMS_REPLY);
     expect(delivered).toContainEqual(expect.stringContaining('Tu QR de pago'));
     expect(delivered.at(-1)).toMatch(/Tu pago está confirmado/);
     // Free text never carried amounts; nothing held; nobody escalated; no not_found.
@@ -703,7 +703,6 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
       'send_contact_code',
       'verify_contact_code',
       'create_quote',
-      'get_policy',
       'accept_quote_terms',
       'confirm_provisioning_data',
       'set_billing_details',
