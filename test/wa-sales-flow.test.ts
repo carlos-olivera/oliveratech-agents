@@ -11,6 +11,7 @@ import { AMOUNTS_CORRECTION, REPLIES } from '../src/orchestrator.js';
 import { MemoryLedgerStore } from '../src/worker/ledger.js';
 import { orchestratorSession } from '../src/worker/session.js';
 import { Worker } from '../src/worker/worker.js';
+import { DISCOUNT_CODE_QUESTION } from '../src/approvals/policy.js';
 import { createHarness, type Harness } from './support/harness.js';
 import { call, offeredTools, say, step } from './support/scripted-model.js';
 
@@ -614,6 +615,10 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
               customer_confirmed: true,
             }),
           ],
+          // step 9b: the discount question as its own message; never issue_charge in the contact turn
+          step(say(DISCOUNT_CODE_QUESTION)),
+          // «no» → decline_discount_code, then the QR
+          () => [call('decline_discount_code', { quote_id: order().quote_id })],
           () => [call('issue_charge', { quote_id: order().quote_id })],
           () => [
             call('send_message', {
@@ -660,12 +665,14 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
       'admin@miempresa.com, Ana Pérez',
       'Sí, es correcto',
       'Sin factura. Sí, este número',
+      'No, no tengo',
       () => {
         h.sim.simulatePayment(order().order_id);
         return 'ya pagué';
       },
     ];
     const actors: string[][] = [];
+    const turnTools: string[][] = [];
     for (const msg of customer) {
       const text = typeof msg === 'string' ? msg : msg();
       const before = h.sim.calls.length;
@@ -676,6 +683,7 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
       // Every customer turn got an answer, and no code fallback replaced it.
       expect(h.sim.threads.get(T)!.messages.at(-1)!.direction).toBe('outbound');
       expect(h.sim.calls.slice(before).map((c) => c.tool)).not.toContain('escalate_to_human');
+      turnTools.push(h.sim.calls.slice(before).map((c) => c.tool));
     }
     expect(customer.length).toBeLessThanOrEqual(12);
     // Exactly one agent per turn: attention only for the link, sales afterwards.
@@ -687,6 +695,16 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
     expect(delivered).toContainEqual(expect.stringMatching(/^Resumen de tu cotización: 10 usuario\(s\)/));
     // The terms step reached the customer word for word (links included), not held by any filter.
     expect(delivered).toContain(TERMS_REPLY);
+    // Step 9b: the question went out on its own after the contact turn, which issued no QR; the «no» was recorded.
+    const contactTurn = turnTools.findIndex((t) => t.includes('set_contact_details'));
+    expect(turnTools[contactTurn]).not.toContain('issue_charge');
+    expect(turnTools[contactTurn + 1]).toEqual(
+      expect.arrayContaining(['decline_discount_code', 'issue_charge']),
+    );
+    expect(delivered).toContain(DISCOUNT_CODE_QUESTION);
+    expect(delivered.indexOf(DISCOUNT_CODE_QUESTION)).toBeLessThan(
+      delivered.findIndex((m) => m.includes('Tu QR de pago')),
+    );
     expect(delivered).toContainEqual(expect.stringContaining('Tu QR de pago'));
     expect(delivered.at(-1)).toMatch(/Tu pago está confirmado/);
     // Free text never carried amounts; nothing held; nobody escalated; no not_found.
@@ -707,6 +725,7 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
       'confirm_provisioning_data',
       'set_billing_details',
       'set_contact_details',
+      'decline_discount_code',
       'issue_charge',
       'get_order_status',
     ]);
@@ -723,6 +742,127 @@ describe('P-WA end to end through the worker (link → decline → sales → ver
       billing: { invoice: false },
       contactEmail: EMAIL,
       phoneSource: 'whatsapp',
+      discountStep: 'declined',
+    });
+  });
+});
+
+describe('discount question gate (platform, 17 Dec 2026): issue_charge right after the contact', () => {
+  let h: Harness;
+  afterEach(async () => h?.orchestrator.close());
+  const T = 'thr_wa-disc';
+  const ADMIN = {
+    domain: 'miempresa.com',
+    adminEmail: 'admin@miempresa.com',
+    adminFirstName: 'Ana',
+    adminLastName: 'Pérez',
+  };
+
+  it('discount_step_required reaches sales as a tool error: it asks the question word for word, waits, declines, then the QR', async () => {
+    const order = () => lastOrder(h);
+    h = await createHarness({
+      sim: { contactVerification: false },
+      scripts: {
+        sales: [
+          step(call('create_quote', QUOTE)),
+          () => [
+            call('confirm_provisioning_data', {
+              order_id: order().order_id,
+              values: ADMIN,
+              read_back_values: ADMIN,
+            }),
+          ],
+          () => [call('set_billing_details', { order_id: order().order_id, invoice_requested: false })],
+          () => [
+            call('set_contact_details', {
+              order_id: order().order_id,
+              contact_email: 'ana@example.com',
+              use_whatsapp_number: true,
+              customer_confirmed: true,
+            }),
+          ],
+          // the 17 Dec 2026 run: the QR asked for in the same turn as the contact
+          () => [call('issue_charge', { quote_id: order().quote_id })],
+          step(say(DISCOUNT_CODE_QUESTION)),
+          () => [call('decline_discount_code', { quote_id: order().quote_id })],
+          () => [call('issue_charge', { quote_id: order().quote_id })],
+          () => [
+            call('send_message', {
+              lead_id: LEAD,
+              thread_id: T,
+              kind: 'transactional',
+              template_id: 'charge_qr_link',
+              order_id: order().order_id,
+            }),
+          ],
+          step(say('Cuando pagues, escríbeme "ya pagué" y te confirmo.')),
+        ],
+      },
+    });
+    await seed(h, 'wa-disc', 'sales');
+    const turn = (text: string) => {
+      h.sim.simulateInbound(T, LEAD, text);
+      return h.orchestrator.runTurn({
+        conversationId: 'wa-disc',
+        channel: 'whatsapp',
+        leadId: LEAD,
+        threadId: T,
+        text,
+      });
+    };
+
+    const first = await turn('Sin factura. Sí, este número, admin@miempresa.com Ana Pérez');
+    expect(first.status).toBe('completed');
+    expect(first.reply).toBe(DISCOUNT_CODE_QUESTION);
+    const refused = inputText(h.models.sales.requests[5]!);
+    expect(refused).toContain('discount_step_required');
+    expect(refused).toContain('decline_discount_code');
+    expect(order().state).toBe('quoted'); // nothing charged
+
+    const second = await turn('No, gracias');
+    expect(second.status).toBe('completed');
+    expect(h.sim.toolOrder('sales').filter((t) => t !== 'send_message')).toEqual([
+      'create_quote',
+      'confirm_provisioning_data',
+      'set_billing_details',
+      'set_contact_details',
+      'issue_charge',
+      'decline_discount_code',
+      'issue_charge',
+    ]);
+    expect(order()).toMatchObject({ state: 'charge_issued', discountStep: 'declined' });
+    expect(h.sim.delivered(T)).toContainEqual(expect.stringContaining('Tu QR de pago'));
+    expect(h.sim.boardTasks).toEqual([]);
+    expect(h.sim.held).toEqual([]);
+  });
+
+  it('the simulator settles the question with apply / remove / decline like the platform', async () => {
+    h = await createHarness({ sim: { contactVerification: false, discountCodes: ['SIM-DEMO-01'] } });
+    const { unwrapToolResult } = await import('../src/worker/platform.js');
+    const run = async (tool: string, args: Record<string, unknown>) =>
+      unwrapToolResult(tool, await h.orchestrator.callTool('sales', tool, args));
+    await run('create_quote', QUOTE);
+    const quote_id = lastOrder(h).quote_id;
+    await expect(run('apply_discount_code', { quote_id, code: 'OTRO' })).rejects.toThrow(
+      /discount_code_invalid/,
+    );
+    expect(lastOrder(h).discountStep).toBeUndefined();
+    expect(await run('apply_discount_code', { quote_id, code: 'sim demo 01' })).toMatchObject({
+      applied: true,
+      discount_step: 'applied',
+    });
+    // A «no» never drops an applied code (that is remove_discount_code).
+    expect(await run('decline_discount_code', { quote_id })).toMatchObject({
+      declined: false,
+      discount_step: 'applied',
+    });
+    expect(await run('remove_discount_code', { quote_id })).toMatchObject({
+      removed: true,
+      discount_step: 'declined',
+    });
+    expect(await run('decline_discount_code', { quote_id })).toMatchObject({
+      declined: true,
+      discount_step: 'declined',
     });
   });
 });

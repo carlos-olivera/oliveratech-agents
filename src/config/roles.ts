@@ -5,7 +5,8 @@
  * the read-only UTM attribution `get_acquisition_funnel`; for sales, the billing details and pending-balance
  * activation notice tools `get_billing_details`, `set_billing_details` and `accept_activation_notice`; and, from
  * the contact-verification release (14 Dec 2026), `send_contact_code` / `verify_contact_code` for sales; and, from the
- * discount-code release (16 Dec 2026), `apply_discount_code` / `remove_discount_code` for sales).
+ * discount-code release (16 Dec 2026), `apply_discount_code` / `remove_discount_code` for sales, plus
+ * `decline_discount_code` from the discount-question gate (17 Dec 2026)).
  * Defense in depth: the platform remains
  * the authority (it only lists and executes the tools of the role bound to each bearer token); this
  * copy makes sure an agent never even
@@ -95,8 +96,11 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     'send_contact_code',
     'verify_contact_code',
     // One-time discount codes (platform, 16 Dec 2026): asked right before issue_charge (capability discount:apply).
+    // decline_discount_code (17 Dec 2026) records the customer's «no»: an agent's issue_charge refuses the first QR
+    // of a quote (discount_step_required) until apply / remove / decline settled the question.
     'apply_discount_code',
     'remove_discount_code',
+    'decline_discount_code',
     'escalate_to_human',
     'send_message',
     'list_abandoned_quotes',
