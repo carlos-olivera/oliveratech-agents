@@ -2,7 +2,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { approvalFor, sendMessageApproval } from '../src/approvals/policy.js';
+import { approvalFor, DISCOUNT_CODE_QUESTION, sendMessageApproval } from '../src/approvals/policy.js';
 import { FileApprovalStore } from '../src/approvals/store.js';
 import { REPLIES } from '../src/orchestrator.js';
 import { createHarness, type Harness } from './support/harness.js';
@@ -51,6 +51,34 @@ describe('approval policy', () => {
     expect(sendMessageApproval('sales', { kind: 'reply', body: 'Hola' }).reasons).toContain(
       'reply_outside_inbound_thread',
     );
+  });
+
+  it('the fixed discount-code question (sales step 9b) is not a commitment; other «descuento» still is', () => {
+    const reply = (body: string) =>
+      sendMessageApproval('sales', { kind: 'reply', thread_id: 'thr_1-a', body });
+    for (const body of [
+      DISCOUNT_CODE_QUESTION,
+      '¿Tienes un código de descuento?',
+      '  tienes un codigo de descuento  ',
+      'TIENES UN CÓDIGO DE DESCUENTO?',
+      '¿Tienes un código de descuento',
+      'Perfecto, ya registré tus datos de contacto. ¿Tienes un código de descuento?',
+      '¿Tienes un código de descuento? Si no, seguimos con el cobro.',
+      'Listo, apliqué tu código. Te envié el resumen con el nuevo total, IVA incluido.',
+    ])
+      expect(reply(body), body).toEqual({ required: false, reasons: [] });
+    for (const body of [
+      '¿Tienes un código de descuento? Si no, te doy un descuento igual.',
+      'Te hago un descuento',
+      'descuento',
+      '¿Tienes un código de descuento del 20%?',
+      'Usa este código de descuento del 20%.',
+      '¿No tienes un código de descuento?',
+    ])
+      expect(reply(body).reasons, body).toContain('commitment_or_exception_in_text');
+    // Only send_message bodies get the allowance.
+    expect(approvalFor('sales', 'escalate_to_human', { reason: DISCOUNT_CODE_QUESTION }).required).toBe(true);
+    expect(approvalFor('sales', 'update_case', { note: DISCOUNT_CODE_QUESTION }).required).toBe(true);
   });
 
   it('escalations that commit something need approval; plain escalations do not', () => {

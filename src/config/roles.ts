@@ -4,7 +4,8 @@
  * handoff (`create_handoff_link`), channel-usage metrics (`get_channel_usage`) and, for marketing and ceo,
  * the read-only UTM attribution `get_acquisition_funnel`; for sales, the billing details and pending-balance
  * activation notice tools `get_billing_details`, `set_billing_details` and `accept_activation_notice`; and, from
- * the contact-verification release (14 Dec 2026), `send_contact_code` / `verify_contact_code` for sales).
+ * the contact-verification release (14 Dec 2026), `send_contact_code` / `verify_contact_code` for sales; and, from the
+ * discount-code release (16 Dec 2026), `apply_discount_code` / `remove_discount_code` for sales).
  * Defense in depth: the platform remains
  * the authority (it only lists and executes the tools of the role bound to each bearer token); this
  * copy makes sure an agent never even
@@ -93,6 +94,9 @@ export const ROLE_TOOLS: Readonly<Record<LlmRole, readonly string[]>> = {
     // platform to this agent identity + the lead) is found by the later calls of the same conversation.
     'send_contact_code',
     'verify_contact_code',
+    // One-time discount codes (platform, 16 Dec 2026): asked right before issue_charge (capability discount:apply).
+    'apply_discount_code',
+    'remove_discount_code',
     'escalate_to_human',
     'send_message',
     'list_abandoned_quotes',

@@ -11,12 +11,13 @@ import { call, offeredTools, say, step } from './support/scripted-model.js';
 /**
  * Platform ROLE_TOOLS v0.1 + messaging work queue + v0.3 (create_handoff_link, get_channel_usage) + sales
  * billing tools (get_billing_details, set_billing_details, accept_activation_notice) + set_contact_details + contact
- * verification (send_contact_code, verify_contact_code), pinned:
+ * verification (send_contact_code, verify_contact_code) + discount codes (apply_discount_code, remove_discount_code),
+ * pinned:
  * if the platform changes, this mirror must be updated on purpose.
  */
 const EXPECTED_COUNTS = {
   attention: 19,
-  sales: 28,
+  sales: 30,
   support: 18,
   marketing: 12,
   finance_supervisor: 10,
@@ -60,6 +61,12 @@ describe('per-role tool visibility', () => {
         expect(ROLE_TOOLS[role].includes(t), `${role}:${t}`).toBe(role === 'sales');
     for (const t of ['send_contact_code', 'verify_contact_code'])
       expect(approvalFor('sales', t, { lead_id: 'lead_x-1', code: '123456' }).required).toBe(false);
+    // Discount codes: sales only (the role that issues the QR), no human approval per call.
+    for (const t of ['apply_discount_code', 'remove_discount_code']) {
+      for (const role of LLM_ROLES)
+        expect(ROLE_TOOLS[role].includes(t), `${role}:${t}`).toBe(role === 'sales');
+      expect(approvalFor('sales', t, { quote_id: 'quo_x-1', code: 'DEMO123' }).required).toBe(false);
+    }
     // v0.3: handoff links only on the customer path; channel usage only for supervisors (read-only).
     for (const role of LLM_ROLES)
       expect(ROLE_TOOLS[role].includes('get_acquisition_funnel'), role).toBe(

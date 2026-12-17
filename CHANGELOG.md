@@ -34,9 +34,20 @@ platform's contact verification and Google MX manual review (14 Dec 2026): deplo
 - `OT_OWNER_NAME` / `OT_OWNER_BIO` (optional) sign outreach and the authority post; unset, the drafts keep
   `{{tu_nombre}}` / `{{tu_bio}}` placeholders (a lint warning, never an error).
 - English README, `README.es.md`, `CONTRIBUTING.md` / `CONTRIBUTING.es.md`.
+- One-time discount codes (platform, 16 Dec 2026): `sales` gets `apply_discount_code` / `remove_discount_code` (no
+  human approval per call). New sales step 9b, after the contact and right before `issue_charge`: the agent asks
+  «¿Tienes un código de descuento?» in its normal reply; with a code it calls `apply_discount_code` with exactly what
+  the customer typed, and on `applied=true` resends the `quote_summary` template (no amounts in free text) and goes on
+  to the QR; `discount_code_*` errors are relayed with the platform's `customer_message`. Never suggests or invents a
+  code and never escalates for this.
 
 ### Changed
 
+- Approval policy: before `COMMITMENT_RE` runs on a `send_message` body, the exact fixed question
+  `DISCOUNT_CODE_QUESTION` («¿Tienes un código de descuento?», as its own sentence; case, `¿` / `?` and the accent on
+  «código» optional) is removed, so step 9b reaches the customer instead of being held as
+  `commitment_or_exception_in_text`. Any other «descuento» (and anything appended to the question) is still flagged;
+  money-complaint and amount detection, escalations and `update_case` notes are unchanged.
 - `transfer_not_available` → `google_mx_manual_review`: a domain with Google MX records gets the manual-review copy
   («Tu dominio tiene registros de Google en el DNS; puede ser una cuenta anterior…»), no quote and a case only if
   the customer accepts; agents never claim an active licence, another provider or a transfer. A

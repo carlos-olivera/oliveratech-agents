@@ -16,6 +16,16 @@ const MONEY_COMPLAINT_RE =
 const COMMITMENT_RE =
   /\b(?:descuento\w*|rebaja\w*|bonificaci[oó]n|reembols\w*|devoluci[oó]n|compensaci[oó]n|excepci[oó]n\w*|gratis|sin costo|nos comprometemos|compromet\w*|promet\w*|garantiz\w*|plazo especial|condici[oó]n especial)\b/iu;
 
+/** Fixed question of the sales step 9b (discount code), delivered in the normal reply. */
+export const DISCOUNT_CODE_QUESTION = '¿Tienes un código de descuento?';
+/**
+ * That exact question as its own sentence (case-insensitive, ¿ / ? optional, «codigo» without accent) asks, it does
+ * not commit to a discount: it is removed before COMMITMENT_RE on a send_message body only. Anything appended to it
+ * («… de descuento del 20%») or any other «descuento» is still flagged.
+ */
+const DISCOUNT_CODE_QUESTION_RE =
+  /(?<=^|[.!?:\n]\s*)¿?\s*tienes\s+un\s+c[oó]digo\s+de\s+descuento\s*(?:\?|(?=$|[.!\n]))/giu;
+
 export interface ApprovalDecision {
   required: boolean;
   reasons: string[];
@@ -38,7 +48,8 @@ export function sendMessageApproval(role: LlmRole, args: Record<string, unknown>
   if (args.declares_new_condition === true) reasons.push('new_condition_or_exception');
   if (!template && MONEY_COMPLAINT_RE.test(body)) reasons.push('complaint_involving_money_or_legal');
   if (!template && findMoneyMentions(body).length > 0) reasons.push('free_text_amounts');
-  if (!template && COMMITMENT_RE.test(body)) reasons.push('commitment_or_exception_in_text');
+  if (!template && COMMITMENT_RE.test(body.replace(DISCOUNT_CODE_QUESTION_RE, ' ')))
+    reasons.push('commitment_or_exception_in_text');
   return { required: reasons.length > 0, reasons };
 }
 
