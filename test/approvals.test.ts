@@ -1,11 +1,13 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { approvalFor, DISCOUNT_CODE_QUESTION, sendMessageApproval } from '../src/approvals/policy.js';
 import { FileApprovalStore } from '../src/approvals/store.js';
 import { REPLIES } from '../src/orchestrator.js';
-import { createHarness, type Harness } from './support/harness.js';
+import { createHarness, type Harness, simEnv } from './support/harness.js';
 import { call, say, step } from './support/scripted-model.js';
 
 describe('approval policy', () => {
@@ -210,5 +212,59 @@ describe('approval interruption → persisted → approve/reject → resume', ()
     });
     expect(r.status).toBe('completed');
     expect(h.sim.outbox).toEqual([expect.objectContaining({ band: 'auto' })]);
+  });
+});
+
+describe('approvals list --json', () => {
+  it('lists only public summary fields and respects the pending filter and --all', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ot-list-'));
+    const store = new FileApprovalStore(join(dir, 'approvals'));
+    const cli = fileURLToPath(new URL('../src/cli/approvals.ts', import.meta.url));
+    const list = (...args: string[]) =>
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          ['--import', import.meta.resolve('tsx'), cli, 'list', '--json', ...args],
+          {
+            cwd: dir,
+            encoding: 'utf8',
+            env: simEnv({ OT_DATA_DIR: dir }),
+          },
+        ),
+      );
+    try {
+      expect(list()).toEqual([]);
+      const call = { agent: 'sales', tool: 'send_message', reasons: ['marketing_message'], callId: 'c1' };
+      const summary = {
+        id: 'apr_1',
+        status: 'pending' as const,
+        createdAt: '2026-01-01T00:00:00Z',
+        kind: 'conversation' as const,
+        conversationId: 'demo-1',
+        calls: [call],
+      };
+      const record = {
+        ...summary,
+        startAgent: 'sales',
+        calls: [{ ...call, argsPreview: 'private preview' }],
+        state: 'private history',
+        decidedAt: null,
+        decidedBy: null,
+        decisionNote: null,
+      };
+      await store.save(record);
+      const rejected = { ...summary, id: 'apr_2', createdAt: '2026-01-02T00:00:00Z', status: 'rejected' };
+      await store.save({
+        ...record,
+        id: rejected.id,
+        createdAt: rejected.createdAt,
+        status: 'rejected',
+        decisionNote: 'private note',
+      });
+      expect(list()).toEqual([summary]);
+      expect(list('--all')).toEqual([summary, rejected]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
